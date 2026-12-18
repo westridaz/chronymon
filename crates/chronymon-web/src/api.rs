@@ -337,17 +337,20 @@ fn selected_unreachable(sources: &[Source]) -> bool {
 }
 
 /// Whether chronyd is synchronized to other than its own refclocks, as
-/// `sources` last say: a refclock is there and none is selected.  A
-/// refclock in `paired`, by address, another is locked to, an NMEA a
-/// PPS numbers its pulses by, is the PPS's partner rather than a clock
-/// of its own.
+/// `sources` last say: a refclock of its own is there and no refclock
+/// is selected.  A refclock in `paired`, by address, another is locked
+/// to, an NMEA a PPS numbers its pulses by, is the PPS's partner rather
+/// than a clock of its own: alone, it does not make NTP a backup.  But
+/// selected, it is the host's clock all the same: gpsd's PPS over SHM,
+/// a kernel PPS locked to it beside it as `noselect`.
 fn on_backups(sources: &[Source], paired: &[String]) -> bool {
-    let mut own = sources
-        .iter()
-        .filter(|s| !s.removed && s.mode == "refclock" && !paired.contains(&s.address))
-        .peekable();
-    own.peek().is_some()
-        && !own.any(|s| {
+    let refclocks = || {
+        sources
+            .iter()
+            .filter(|s| !s.removed && s.mode == "refclock")
+    };
+    refclocks().any(|s| !paired.contains(&s.address))
+        && !refclocks().any(|s| {
             s.report
                 .as_ref()
                 .is_some_and(|(state, _)| state == "selected")
@@ -1073,6 +1076,16 @@ mod tests {
         ));
         // An NMEA nothing is locked to is a refclock of its own.
         assert!(on_backups(&sources("selected", "selected")[1..], &[]));
+        // gpsd's PPS over SHM selected, a kernel PPS locked to it
+        // `noselect` (issue #77): the partner is the clock.
+        let psm = ["50534D00".to_owned()];
+        let gpsd = [
+            source("50505300", "refclock", "nonselectable"),
+            source("50534D00", "refclock", "selected"),
+            source("47505300", "refclock", "nonselectable"),
+            source("192.0.2.1", "client", "nonselectable"),
+        ];
+        assert!(!on_backups(&gpsd, &psm));
     }
 
     #[test]

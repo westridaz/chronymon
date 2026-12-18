@@ -142,7 +142,9 @@ unreadable, a receiver without a fix, gpsd down ("Now wrong" below),
 and chrony.conf not read.  The sync state says ON BACKUPS, in amber,
 the panel edged amber too, while chronyd is synchronized to other than
 its own refclocks: a refclock is listed, not counting one another is
-locked to, and none is selected (`/api/status`'s `on_backups`).  A
+locked to, and no refclock is selected, that one included: gpsd's PPS
+over SHM, selected with a kernel PPS locked to it beside it, is the
+host's clock (`/api/status`'s `on_backups`).  A
 refclock kept only to be watched, `noselect` and paired to nothing,
 reads as one chronyd should be using.  It says COASTING, in amber, the
 panel edged amber, and the strip's "last update" turns amber, while
