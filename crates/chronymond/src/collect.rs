@@ -14,12 +14,14 @@ use chronymon_control::report::Address;
 use chronymon_control::report::NtpData;
 use chronymon_control::report::ReferenceId;
 use chronymon_control::report::SelectData;
+use chronymon_control::report::ServerStats;
 use chronymon_control::report::SourceData;
 use chronymon_control::report::SourceMode;
 use chronymon_control::report::SourceStats;
 use chronymon_control::report::Tracking;
 use chronymon_log::writer::Batch;
 use chronymon_log::writer::ChronydState;
+use jiff::SignedDuration;
 use jiff::Timestamp;
 
 use crate::config::Config;
@@ -36,6 +38,7 @@ pub(crate) trait Chronyd {
     fn select_data(&mut self, index: u32) -> Result<SelectData, Error>;
     fn ntp_data(&mut self, address: IpAddr) -> Result<NtpData, Error>;
     fn source_name(&mut self, address: IpAddr) -> Result<String, Error>;
+    fn server_stats(&mut self) -> Result<ServerStats, Error>;
 }
 
 impl Chronyd for Client {
@@ -60,6 +63,9 @@ impl Chronyd for Client {
     fn source_name(&mut self, address: IpAddr) -> Result<String, Error> {
         Client::source_name(self, address)
     }
+    fn server_stats(&mut self) -> Result<ServerStats, Error> {
+        Client::server_stats(self)
+    }
 }
 
 /// One source as one poll saw it.
@@ -81,6 +87,10 @@ pub(crate) struct Snapshot {
     sources: Option<Vec<Source>>,
     /// Configured names of NTP sources not named before.
     names: HashMap<IpAddr, String>,
+    /// `serverstats`, or `None` when chronyd refused it: over UDP
+    /// unless its `opencommands` lists it.  Not worth failing the poll
+    /// for.
+    server: Option<ServerStats>,
 }
 
 /// Every source but those whose names are not resolved yet: their
@@ -186,6 +196,40 @@ pub(crate) struct Collector {
     /// The offset of a step `makestep`'s rule said this poll, until
     /// taken.
     step: Option<f64>,
+    /// The server counters last written, and when.
+    server: Option<(Timestamp, ServerStats)>,
+}
+
+/// How often at most a row of server counters is written while they
+/// change: on a busy server they change every poll.
+const SERVER_STATS_EVERY: SignedDuration = SignedDuration::from_secs(60);
+
+/// Whether chronyd's NTP serving differs between two reads: not its
+/// control requests, which the daemon's own polls change every time.
+fn served_changed(before: &ServerStats, now: &ServerStats) -> bool {
+    (
+        before.ntp_received,
+        before.ntp_dropped,
+        before.log_dropped,
+        before.nts_ke_accepted,
+        before.nts_ke_dropped,
+        before.responses_sent(),
+    ) != (
+        now.ntp_received,
+        now.ntp_dropped,
+        now.log_dropped,
+        now.nts_ke_accepted,
+        now.nts_ke_dropped,
+        now.responses_sent(),
+    )
+}
+
+/// Whether the counters went back: chronyd started again, unseen.
+fn server_reset(before: &ServerStats, now: &ServerStats) -> bool {
+    now.ntp_received < before.ntp_received
+        || now.ntp_dropped < before.ntp_dropped
+        || now.command_received < before.command_received
+        || now.responses_sent() < before.responses_sent()
 }
 
 impl Collector {
@@ -211,6 +255,7 @@ impl Collector {
             sources_read: false,
             names: HashMap::new(),
             step: None,
+            server: None,
         }
     }
 
@@ -274,10 +319,12 @@ impl Collector {
                 names.insert(ip, name);
             }
         }
+        let server = chronyd.server_stats().ok();
         Ok(Snapshot {
             tracking,
             sources,
             names,
+            server,
         })
     }
 
@@ -315,6 +362,8 @@ impl Collector {
                 }
                 if started {
                     self.reread_config(batch, at)?;
+                    // Its counters start again with it.
+                    self.server = None;
                 }
                 self.state = Some(ChronydState::Up);
                 self.pid = pid.or(self.pid);
@@ -323,6 +372,9 @@ impl Collector {
                 self.names.extend(snapshot.names);
                 if let Some(sources) = snapshot.sources {
                     self.record_sources(batch, at, &sources)?;
+                }
+                if let Some(stats) = snapshot.server {
+                    self.record_server(batch, at, stats)?;
                 }
             }
             Err(error) => {
@@ -410,6 +462,29 @@ impl Collector {
     }
 
     /// The offset of a step `makestep`'s rule said since last taken.
+    /// Write the server counters when they are new, went back, or
+    /// changed and [`SERVER_STATS_EVERY`] has passed since the last row.
+    fn record_server(
+        &mut self,
+        batch: &Batch<'_>,
+        at: Timestamp,
+        stats: ServerStats,
+    ) -> chronymon_log::error::Result<()> {
+        let due = match &self.server {
+            None => true,
+            Some((then, before)) => {
+                server_reset(before, &stats)
+                    || (served_changed(before, &stats)
+                        && at.duration_since(*then) >= SERVER_STATS_EVERY)
+            }
+        };
+        if due {
+            batch.server_stats(at, &stats)?;
+            self.server = Some((at, stats));
+        }
+        Ok(())
+    }
+
     pub(crate) const fn take_step(&mut self) -> Option<f64> {
         self.step.take()
     }
@@ -761,6 +836,7 @@ pub(crate) mod tests {
             tracking,
             sources: Some(sources),
             names: HashMap::from([(SERVER, "ntp.example".to_owned())]),
+            server: None,
         })
     }
 
@@ -1095,6 +1171,49 @@ pub(crate) mod tests {
         fn source_name(&mut self, address: IpAddr) -> Result<String, Error> {
             Ok(format!("{address}.example"))
         }
+        fn server_stats(&mut self) -> Result<ServerStats, Error> {
+            Err(Error::Status(Status::Unauthorized))
+        }
+    }
+
+    fn served(ntp_received: u64, command_received: u64) -> ServerStats {
+        ServerStats {
+            ntp_received,
+            command_received,
+            ..ServerStats::default()
+        }
+    }
+
+    fn with_server(stats: ServerStats) -> Result<Snapshot, Error> {
+        let mut snapshot = snapshot(tracking(0, 0.0), vec![])?;
+        snapshot.server = Some(stats);
+        Ok(snapshot)
+    }
+
+    #[test]
+    fn writes_server_counters_a_minute_apart_and_on_a_reset() {
+        let mut db = Database::new("server-stats");
+        let mut collector = unconfigured();
+        let mut poll = |db: &mut Database, second: i64, stats: ServerStats| {
+            db.log
+                .write(|batch| {
+                    collector.record(batch, at(second), with_server(stats), Process::Running(100))
+                })
+                .expect("recorded");
+        };
+        // The first read is written.
+        poll(&mut db, 0, served(100, 10));
+        assert_eq!(db.count("server_stats"), 1);
+        // Our own polls alone: no row.
+        poll(&mut db, 70, served(100, 80));
+        assert_eq!(db.count("server_stats"), 1);
+        // Served, but within the minute: no row.
+        poll(&mut db, 80, served(150, 90));
+        poll(&mut db, 100, served(160, 110));
+        assert_eq!(db.count("server_stats"), 2);
+        // chronyd restarted unseen: written at once.
+        poll(&mut db, 101, served(3, 2));
+        assert_eq!(db.count("server_stats"), 3);
     }
 
     #[test]

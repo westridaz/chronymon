@@ -17,6 +17,8 @@ use crate::report::NtpData;
 use crate::report::ReferenceId;
 use crate::report::SelectData;
 use crate::report::SelectOptions;
+use crate::report::ServerStats;
+use crate::report::ServerTimestamps;
 use crate::report::SourceData;
 use crate::report::SourceMode;
 use crate::report::SourceState;
@@ -45,6 +47,7 @@ mod command {
     pub(super) const TRACKING: u16 = 33;
     pub(super) const SOURCESTATS: u16 = 34;
     pub(super) const ACTIVITY: u16 = 44;
+    pub(super) const SERVER_STATS: u16 = 54;
     pub(super) const NTP_DATA: u16 = 57;
     pub(super) const NTP_SOURCE_NAME: u16 = 65;
     pub(super) const SELECT_DATA: u16 = 69;
@@ -64,6 +67,11 @@ mod reply {
     pub(super) const SELECT_DATA: (u16, usize) = (23, 48);
     /// chrony 4.6 on: four timestamp counters out of the reserved words.
     pub(super) const NTP_DATA2: (u16, usize) = (26, 144);
+    /// chrony 4.3: eleven 32-bit counters.
+    pub(super) const SERVER_STATS3: (u16, usize) = (24, 44);
+    /// chrony 4.4 on: seventeen 64-bit counters, the timestamps' added,
+    /// and four reserved.
+    pub(super) const SERVER_STATS4: (u16, usize) = (25, 168);
 }
 
 /// `STT_SUCCESS` and the failures worth naming.
@@ -112,6 +120,8 @@ pub(crate) enum Request {
     SourceName(IpAddr),
     /// `selectdata`, for the source at an index.
     SelectData(u32),
+    /// `serverstats`.
+    ServerStats,
 }
 
 impl Request {
@@ -125,12 +135,13 @@ impl Request {
             Self::NtpData(_) => command::NTP_DATA,
             Self::SourceName(_) => command::NTP_SOURCE_NAME,
             Self::SelectData(_) => command::SELECT_DATA,
+            Self::ServerStats => command::SERVER_STATS,
         }
     }
 
     fn data(self) -> Vec<u8> {
         match self {
-            Self::SourceCount | Self::Tracking | Self::Activity => Vec::new(),
+            Self::SourceCount | Self::Tracking | Self::Activity | Self::ServerStats => Vec::new(),
             Self::SourceData(index) | Self::SourceStats(index) | Self::SelectData(index) => {
                 index.to_be_bytes().to_vec()
             }
@@ -151,6 +162,7 @@ impl Request {
             Self::NtpData(_) => reply::NTP_DATA.1.max(reply::NTP_DATA2.1),
             Self::SourceName(_) => reply::NTP_SOURCE_NAME.1,
             Self::SelectData(_) => reply::SELECT_DATA.1,
+            Self::ServerStats => reply::SERVER_STATS3.1.max(reply::SERVER_STATS4.1),
         }
     }
 
@@ -535,6 +547,68 @@ impl Decode for Activity {
             burst_online: r.i32()?,
             burst_offline: r.i32()?,
             unresolved: r.i32()?,
+        })
+    }
+}
+
+/// chrony's `Integer64`: high word, then low.
+fn u64_of(r: &mut Reader<'_>) -> Result<u64, DecodeError> {
+    let high = u64::from(r.u32()?);
+    Ok(high << 32 | u64::from(r.u32()?))
+}
+
+impl Decode for ServerStats {
+    fn decode(command: u16, reply: u16, data: &[u8]) -> Result<Self, DecodeError> {
+        // The two layouts share their order; only the width and the
+        // timestamps differ (`RPY_ServerStats`, candm.h, 4.3 and 4.4).
+        let (mut r, wide) = if reply == reply::SERVER_STATS3.0 {
+            (expect(command, reply, data, reply::SERVER_STATS3)?, false)
+        } else {
+            (expect(command, reply, data, reply::SERVER_STATS4)?, true)
+        };
+        let mut next = || -> Result<u64, DecodeError> {
+            if wide {
+                u64_of(&mut r)
+            } else {
+                Ok(u64::from(r.u32()?))
+            }
+        };
+        let ntp_received = next()?;
+        let nts_ke_accepted = next()?;
+        let command_received = next()?;
+        let ntp_dropped = next()?;
+        let nts_ke_dropped = next()?;
+        let command_dropped = next()?;
+        let log_dropped = next()?;
+        let ntp_authenticated = next()?;
+        let ntp_interleaved = next()?;
+        // Timestamps held and their span: the interleaved mode's store,
+        // not traffic.
+        next()?;
+        next()?;
+        let timestamps = if wide {
+            Some(ServerTimestamps {
+                daemon_receive: next()?,
+                daemon_transmit: next()?,
+                kernel_receive: next()?,
+                kernel_transmit: next()?,
+                hardware_receive: next()?,
+                hardware_transmit: next()?,
+            })
+        } else {
+            None
+        };
+        Ok(Self {
+            ntp_received,
+            ntp_dropped,
+            command_received,
+            command_dropped,
+            log_dropped,
+            nts_ke_accepted,
+            nts_ke_dropped,
+            ntp_authenticated,
+            ntp_interleaved,
+            timestamps,
         })
     }
 }

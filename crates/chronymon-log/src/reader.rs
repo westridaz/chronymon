@@ -734,6 +734,47 @@ pub struct Event {
     pub detail: Option<String>,
 }
 
+/// One row of `server_stats`: chronyd's counters as a server, since
+/// it started, as of `at`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ServerCounts {
+    /// Unix nanoseconds.
+    pub at: i64,
+    pub ntp_received: i64,
+    pub ntp_dropped: i64,
+    pub ntp_authenticated: i64,
+    pub ntp_interleaved: i64,
+    pub nts_ke_accepted: i64,
+    /// `None` before chrony 4.4.
+    pub responses_sent: Option<i64>,
+}
+
+/// One NTP source's count of requests sent to it, as of a packet from
+/// it (`ntp_sample`'s `total_transmitted`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Transmitted {
+    pub source_id: i64,
+    /// Unix nanoseconds.
+    pub at: i64,
+    pub total: i64,
+}
+
+/// `server_stats`' columns, as [`ServerCounts`] reads them.
+const SERVER_COUNTS: &str = "at, ntp_received, ntp_dropped, ntp_authenticated, ntp_interleaved,
+    nts_ke_accepted, responses_sent";
+
+fn server_counts(row: &rusqlite::Row<'_>) -> rusqlite::Result<ServerCounts> {
+    Ok(ServerCounts {
+        at: row.get(0)?,
+        ntp_received: row.get(1)?,
+        ntp_dropped: row.get(2)?,
+        ntp_authenticated: row.get(3)?,
+        ntp_interleaved: row.get(4)?,
+        nts_ke_accepted: row.get(5)?,
+        responses_sent: row.get(6)?,
+    })
+}
+
 /// How many times [`Reader::read`] reads a database that a checkpoint
 /// changes under it before giving up.
 const ATTEMPTS: usize = 3;
@@ -1924,6 +1965,97 @@ impl Reader {
         values.truncate(limit);
         values.sort_by(f64::total_cmp);
         Ok((values, more))
+    }
+
+    /// chronyd's server counters from `from` to `to`, unix seconds,
+    /// oldest first, the last row before `from` ahead of them: what was
+    /// served in the range is the differences.  None from a database
+    /// older than [`SERVER_STATS`](crate::schema::SERVER_STATS).
+    pub fn server_counts(&self, from: f64, to: f64) -> Result<Vec<ServerCounts>> {
+        if !self.has_table("server_stats")? {
+            return Ok(Vec::new());
+        }
+        let (from, to, _) = Window {
+            from,
+            to,
+            points: MIN_POINTS,
+        }
+        .stored();
+        let sql = format!(
+            "SELECT {SERVER_COUNTS} FROM (
+                 SELECT {SERVER_COUNTS} FROM server_stats WHERE at < ?1
+                 ORDER BY at DESC LIMIT 1)
+             UNION ALL
+             SELECT {SERVER_COUNTS} FROM server_stats WHERE at >= ?1 AND at <= ?2
+             ORDER BY at"
+        );
+        let mut statement = self.connection.prepare(&sql)?;
+        Ok(statement
+            .query_map(params![from, to], server_counts)?
+            .collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+
+    /// chronyd's latest server counters, if any were recorded.
+    pub fn latest_server_counts(&self) -> Result<Option<ServerCounts>> {
+        if !self.has_table("server_stats")? {
+            return Ok(None);
+        }
+        Ok(self
+            .connection
+            .query_row(
+                &format!("SELECT {SERVER_COUNTS} FROM server_stats ORDER BY at DESC LIMIT 1"),
+                [],
+                server_counts,
+            )
+            .optional()?)
+    }
+
+    /// Each NTP source's requests sent, as of each packet from it from
+    /// `from` to `to`, unix seconds, by source and then time, each
+    /// source's last before `from` ahead of its own.
+    pub fn transmitted(&self, from: f64, to: f64) -> Result<Vec<Transmitted>> {
+        let (from, to, _) = Window {
+            from,
+            to,
+            points: MIN_POINTS,
+        }
+        .stored();
+        let ids: Vec<i64> = {
+            let sql = format!(
+                "SELECT id FROM source WHERE mode <> '{}' AND id NOT IN ({}) ORDER BY id",
+                text::mode(SourceMode::Refclock),
+                placeholders()
+            );
+            let mut statement = self.connection.prepare(&sql)?;
+            statement
+                .query_map([], |row| row.get(0))?
+                .collect::<rusqlite::Result<Vec<_>>>()?
+        };
+        let mut before = self.connection.prepare(
+            "SELECT at, total_transmitted FROM ntp_sample
+             WHERE source_id = ?1 AND at < ?2 ORDER BY at DESC LIMIT 1",
+        )?;
+        let mut within = self.connection.prepare(
+            "SELECT at, total_transmitted FROM ntp_sample
+             WHERE source_id = ?1 AND at >= ?2 AND at <= ?3 ORDER BY at",
+        )?;
+        let mut rows = Vec::new();
+        for id in ids {
+            let each = |row: &rusqlite::Row<'_>| {
+                Ok(Transmitted {
+                    source_id: id,
+                    at: row.get(0)?,
+                    total: row.get(1)?,
+                })
+            };
+            if let Some(first) = before.query_row(params![id, from], each).optional()? {
+                rows.push(first);
+            }
+            for row in within.query_map(params![id, from, to], each)? {
+                rows.push(row?);
+            }
+        }
+        Ok(rows)
     }
 
     /// Events from `from` to `to`, unix seconds, oldest first, at most

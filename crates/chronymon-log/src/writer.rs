@@ -12,6 +12,7 @@ use chronymon_control::report::Leap;
 use chronymon_control::report::NtpData;
 use chronymon_control::report::ReferenceId;
 use chronymon_control::report::SelectData;
+use chronymon_control::report::ServerStats;
 use chronymon_control::report::SourceData;
 use chronymon_control::report::SourceMode;
 use chronymon_control::report::SourceStats;
@@ -512,6 +513,31 @@ impl Batch<'_> {
         self.set_meta(TROUBLES, &stored.join("\n"))
     }
 
+    /// Record chronyd's server counters as of `at`.
+    pub fn server_stats(&self, at: Timestamp, stats: &ServerStats) -> Result<()> {
+        let n = |v: u64| i64::try_from(v).unwrap_or(i64::MAX);
+        self.connection.execute(
+            "INSERT INTO server_stats (at, ntp_received, ntp_dropped, command_received,
+                 command_dropped, log_dropped, nts_ke_accepted, nts_ke_dropped,
+                 ntp_authenticated, ntp_interleaved, responses_sent)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+            params![
+                to_stored(at)?,
+                n(stats.ntp_received),
+                n(stats.ntp_dropped),
+                n(stats.command_received),
+                n(stats.command_dropped),
+                n(stats.log_dropped),
+                n(stats.nts_ke_accepted),
+                n(stats.nts_ke_dropped),
+                n(stats.ntp_authenticated),
+                n(stats.ntp_interleaved),
+                stats.responses_sent().map(n)
+            ],
+        )?;
+        Ok(())
+    }
+
     /// Record what gpsd says of `device` as of `at`.
     pub fn gnss(&self, at: Timestamp, device: &str, gnss: &Gnss) -> Result<()> {
         self.connection.execute(
@@ -936,6 +962,7 @@ mod tests {
     use crate::schema::GNSS;
     use crate::schema::POLL_INTERVAL;
     use crate::schema::PULSE_INDEX;
+    use crate::schema::SERVER_STATS;
 
     fn schema_version(log: &Log) -> i64 {
         log.connection
@@ -1165,6 +1192,34 @@ mod tests {
         assert_eq!(schema_version(&log), VERSION);
         const { assert!(VERSION >= POLL_INTERVAL) };
         log.write(|batch| batch.poll_interval(Timestamp::UNIX_EPOCH, 1.0))
+            .expect("written");
+        let _ = std::fs::remove_dir_all(&directory);
+    }
+
+    #[test]
+    fn adds_server_stats_to_schema_10() {
+        let directory =
+            std::env::temp_dir().join(format!("chronymon-log-v10-{}", std::process::id()));
+        std::fs::create_dir_all(&directory).expect("a directory");
+        let path = directory.join("test.sqlite");
+        let _ = std::fs::remove_file(&path);
+        {
+            let log = Log::open(&path).expect("created");
+            log.connection
+                .execute_batch(
+                    "DROP TABLE server_stats;
+                     UPDATE meta SET value = '10' WHERE key = 'schema_version';",
+                )
+                .expect("downgraded");
+        }
+        let mut log = Log::open(&path).expect("migrated");
+        assert_eq!(schema_version(&log), VERSION);
+        const { assert!(VERSION >= SERVER_STATS) };
+        let stats = ServerStats {
+            ntp_received: 5,
+            ..ServerStats::default()
+        };
+        log.write(|batch| batch.server_stats(Timestamp::UNIX_EPOCH, &stats))
             .expect("written");
         let _ = std::fs::remove_dir_all(&directory);
     }

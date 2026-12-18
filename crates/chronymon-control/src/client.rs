@@ -44,6 +44,7 @@ use crate::protocol::SourceName;
 use crate::report::Activity;
 use crate::report::NtpData;
 use crate::report::SelectData;
+use crate::report::ServerStats;
 use crate::report::SourceData;
 use crate::report::SourceStats;
 use crate::report::Tracking;
@@ -170,6 +171,12 @@ impl Client {
     /// `activity`.
     pub fn activity(&mut self) -> Result<Activity, Error> {
         self.query(Request::Activity)
+    }
+
+    /// `serverstats`: chronyd's counters as a server.  Refused over
+    /// UDP unless chronyd's `opencommands` lists it.
+    pub fn server_stats(&mut self) -> Result<ServerStats, Error> {
+        self.query(Request::ServerStats)
     }
 
     /// Send `request` and wait for its reply, resending on timeout.

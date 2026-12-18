@@ -44,6 +44,8 @@ use chronymon_control::report::NtpData;
 use chronymon_control::report::ReferenceId;
 use chronymon_control::report::SelectData;
 use chronymon_control::report::SelectOptions;
+use chronymon_control::report::ServerStats;
+use chronymon_control::report::ServerTimestamps;
 use chronymon_control::report::SourceData;
 use chronymon_control::report::SourceMode;
 use chronymon_control::report::SourceState;
@@ -96,6 +98,14 @@ const BACKUPS_PPS_REACH: u16 = 0o17;
 
 /// Hours of readings when none are asked for.
 const DEFAULT_HOURS: i64 = 48;
+/// chronyd as an NTP server: its counters recorded this often, in
+/// seconds, and its clients' requests per second, swinging with the
+/// day around a mean, a few in a thousand dropped.
+const SERVED_EVERY: i64 = 64;
+const SERVED_MEAN: f64 = 24.0;
+const SERVED_SWING: f64 = 14.0;
+const SERVED_NOISE: f64 = 2.5;
+const SERVED_DROPPED: f64 = 0.004;
 /// Seconds between clock updates, and between each server's samples.
 const UPDATE_EVERY: i64 = 16;
 const POLL_EVERY: i64 = 64;
@@ -495,6 +505,11 @@ fn main() -> Result<(), Box<dyn Error>> {
         let mut reports: Vec<Option<SourceData>> = vec![None; feeds.len()];
         let mut removed: Vec<Option<i64>> = vec![None; feeds.len()];
         let mut down = false;
+        let mut served = ServerStats {
+            timestamps: Some(ServerTimestamps::default()),
+            ..ServerStats::default()
+        };
+        let mut served_at = start;
         for second in (start..=end).step_by(UPDATE_EVERY as usize) {
             let when = at(second).expect("in range");
             if (outage..outage + OUTAGE_FOR).contains(&second) {
@@ -518,6 +533,12 @@ fn main() -> Result<(), Box<dyn Error>> {
                     None,
                     Some("pid 812 to 1907"),
                 )?;
+                // Its counters start again with it.
+                served = ServerStats {
+                    timestamps: Some(ServerTimestamps::default()),
+                    ..ServerStats::default()
+                };
+                served_at = second;
             }
             if second == slow {
                 batch.event(when, EventKind::DaemonStop, None, None)?;
@@ -527,6 +548,26 @@ fn main() -> Result<(), Box<dyn Error>> {
                 batch.poll_interval(when, POLL_INTERVAL)?;
             }
             let recording = !(slow..resumed).contains(&second);
+            if (second - start) % SERVED_EVERY == 0 && second > served_at {
+                let phase = (second as f64 % DAY) / DAY * TAU;
+                let rate = (SERVED_MEAN + SERVED_SWING * (phase - 1.2).sin()
+                    + noise.normal(SERVED_NOISE))
+                .max(0.0);
+                let received = (rate * (second - served_at) as f64).round() as u64;
+                let dropped = (received as f64 * SERVED_DROPPED).round() as u64;
+                served_at = second;
+                served.ntp_received += received;
+                served.ntp_dropped += dropped;
+                served.command_received += 64;
+                served.ntp_interleaved += received / 20;
+                if let Some(t) = served.timestamps.as_mut() {
+                    t.daemon_receive += received;
+                    t.daemon_transmit += received - dropped;
+                }
+                if recording {
+                    batch.server_stats(at(second).expect("in range"), &served)?;
+                }
+            }
             let updated =
                 !(slow..fast).contains(&second) || (second - slow) % SLOW_UPDATE_EVERY == 0;
             let phase = (second as f64 % DAY) / DAY * TAU;

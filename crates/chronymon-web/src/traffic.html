@@ -1,0 +1,206 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>chronymon: traffic</title>
+
+<link rel="stylesheet"
+      href="https://cdn.jsdelivr.net/npm/uplot@1.6.32/dist/uPlot.min.css"
+      integrity="sha384-IfV0B7MIOYuO95kO9G5ySKPz/85zqFNOAs8iy4tkK5zd9izhJAB8b7lHrwYqqmYE"
+      crossorigin="anonymous">
+
+<link rel="stylesheet" href="/style.css">
+
+<div class="panel" id="status"><span class="muted">connecting...</span></div>
+
+<nav class="panel nav">
+  <a href="/">Live</a>
+  <a href="/sources">Sources</a>
+  <a href="/refclocks">Refclocks</a>
+  <a href="/temperature">Temperature</a>
+  <a href="/journal">Journal</a>
+  <a href="/distribution">Distribution</a>
+  <a href="/traffic" aria-current="page">Traffic</a>
+</nav>
+
+<div class="panel">
+  <div class="controls">
+    <h2>Served in this range</h2>
+    <span class="grow"></span>
+    <span id="ranges"></span>
+  </div>
+  <div class="readings" id="range-tiles"></div>
+</div>
+
+<div class="panel">
+  <div id="served-chart"></div>
+</div>
+
+<div class="panel">
+  <div id="upstream-chart"></div>
+  <div id="upstream-table" style="overflow-x: auto"></div>
+</div>
+
+<div class="panel">
+  <h2>Since chronyd started</h2>
+  <div class="readings" id="start-tiles"></div>
+</div>
+
+<footer id="colophon"></footer>
+
+<script src="https://cdn.jsdelivr.net/npm/uplot@1.6.32/dist/uPlot.iife.min.js"
+        integrity="sha384-Gx3t0zdBAuQOuvvmaLZj7HKEiSgWTAs+VdtNY7wt19QDPTDQjFIwAuXDj0zeN00c"
+        crossorigin="anonymous"></script>
+<script src="/common.js"></script>
+<script src="/charts.js"></script>
+<script>
+"use strict";
+
+readRange(86400);
+
+// Dropped requests: rate limiting, a warning rather than a series hue.
+const DROPPED = "#f87171";
+const SERVED_HEIGHT = 260;
+const UPSTREAM_HEIGHT = 200;
+
+let charts = [];
+
+const whole = (v) => (v == null ? "--" : Math.round(v).toLocaleString());
+const perSecond = (v) =>
+  v == null ? "--" : v.toLocaleString(undefined, { maximumFractionDigits: v < 10 ? 2 : 1 });
+const share = (part, of) => (part == null || !of ? "" : ` (${((100 * part) / of).toFixed(part / of < 0.01 ? 2 : 1)}%)`);
+
+function rangeTiles(d, bounds) {
+  const t = d.totals;
+  const span = d.to - d.from;
+  return [
+    { k: "requests received", v: whole(t.received) },
+    {
+      k: "responses sent",
+      v: whole(t.sent),
+      hint: t.sent == null ? "chrony before 4.4 does not count responses" : "",
+    },
+    { k: `dropped${share(t.dropped, t.received)}`, v: whole(t.dropped), tone: t.dropped > 0 ? "warn" : "" },
+    { k: "average req/s", v: perSecond(span > 0 ? t.received / span : null) },
+    {
+      k: d.peak ? `peak req/s, ${local(d.peak.at)}` : "peak req/s",
+      v: perSecond(d.peak?.rate),
+    },
+    { k: "requests to sources", v: whole(d.upstream.reduce((a, s) => a + s.sent, 0)) },
+  ].map(statTile).join("");
+}
+
+function startTiles(l) {
+  if (!l) return `<span class="muted">no counters recorded yet</span>`;
+  return [
+    { k: "requests received", v: whole(l.received) },
+    { k: "responses sent", v: whole(l.sent) },
+    { k: "dropped", v: whole(l.dropped) },
+    { k: "authenticated", v: whole(l.authenticated) },
+    { k: "interleaved", v: whole(l.interleaved) },
+    { k: "NTS-KE accepted", v: whole(l.nts_ke_accepted) },
+    { k: "as of", v: new Date(l.at * 1000).toLocaleTimeString(), hint: local(l.at) },
+  ].map(statTile).join("");
+}
+
+function upstreamTable(d) {
+  if (!d.upstream.length) return `<p class="muted">no requests to NTP sources in this range</p>`;
+  const hours = (d.to - d.from) / 3600;
+  const rows = d.upstream
+    .map((s) =>
+      `<tr><td>${esc(s.name ?? s.id)}</td>` +
+      `<td>${whole(s.sent)}</td><td>${perSecond(hours > 0 ? s.sent / hours : null)}</td></tr>`)
+    .join("");
+  return `<table class="numbers"><thead><tr><th>Source</th><th>Requests sent</th><th>Per hour</th></tr></thead>` +
+    `<tbody>${rows}</tbody></table>`;
+}
+
+function timeChart(host, title, series, data, height, d, unit) {
+  const width = host.clientWidth || 800;
+  return ranged(new uPlot({
+    width,
+    height,
+    title,
+    series: [{}, ...series],
+    axes: [
+      { ...AXIS },
+      { ...AXIS, size: 64, values: (u, ticks) => ticks.map((v) => perSecond(v) + unit) },
+    ],
+    scales: {
+      x: { time: true, range: () => [d.from, d.to] },
+      y: { range: (u, min, max) => [0, max > 0 ? max * 1.1 : 1] },
+    },
+    legend: { show: true, live: true },
+    cursor: { drag: { x: true, y: false } },
+    hooks: { ...TIME_HOOKS },
+  }, data, host));
+}
+
+// A bucket's width in words: 10 min, 1 h, 1 d.
+const bucketWords = (w) => (w < 3600 ? `${w / 60} min` : w < 86400 ? `${w / 3600} h` : `${w / 86400} d`);
+
+// The sources' per-hour rates added up, bucket by bucket: null where
+// none was known.
+function totalPerHour(upstream, n) {
+  return Array.from({ length: n }, (_, i) => {
+    const known = upstream.map((s) => s.per_hour[i]).filter((v) => v != null);
+    return known.length ? known.reduce((a, v) => a + v, 0) : null;
+  });
+}
+
+// A bucket's value at its middle, so a line is drawn where its time was.
+const middles = (d) => d.t.map((t) => t + d.width / 2);
+
+async function load(signal) {
+  const q = new URLSearchParams();
+  setBounds(q, rangeBounds());
+  const d = await ask("/api/traffic?" + q, signal, HISTORY_TIMEOUT);
+  for (const c of charts) c.destroy();
+  charts = [];
+  $("range-tiles").innerHTML = rangeTiles(d);
+  $("start-tiles").innerHTML = startTiles(d.latest);
+  $("upstream-table").innerHTML = upstreamTable(d);
+
+  const served = $("served-chart");
+  const upstream = $("upstream-chart");
+  served.innerHTML = "";
+  upstream.innerHTML = "";
+  if (!haveUplot) return;
+  const x = middles(d);
+  const bucket = bucketWords(d.width);
+
+  const servedSeries = [{ label: "received", stroke: TRACE, width: 2, value: (u, v) => perSecond(v) }];
+  const servedData = [x, d.received];
+  if (d.sent) {
+    // Dashed: it runs just under received, which would hide it.
+    servedSeries.push({ label: "sent", stroke: MATE, width: 2, dash: [6, 5], value: (u, v) => perSecond(v) });
+    servedData.push(d.sent);
+  }
+  servedSeries.push({ label: "dropped", stroke: DROPPED, width: 2, value: (u, v) => perSecond(v) });
+  servedData.push(d.dropped);
+  charts.push(timeChart(served, `NTP requests per second, ${bucket} buckets`, servedSeries, servedData, SERVED_HEIGHT, d, ""));
+
+  if (d.upstream.length) {
+    charts.push(timeChart(
+      upstream,
+      `Requests to all ${d.upstream.length} sources per hour, ${bucket} buckets`,
+      [{ label: "requests to sources", stroke: TRACE, width: 2, value: (u, v) => perSecond(v) }],
+      [x, totalPerHour(d.upstream, x.length)],
+      UPSTREAM_HEIGHT,
+      d,
+      "",
+    ));
+  }
+}
+
+rangeControl($("ranges"), soon);
+addEventListener("resize", soon);
+content({
+  floor: 60,
+  clear(why) {
+    for (const c of charts) c.destroy();
+    charts = [];
+    showHtml($("range-tiles"), `<span class="muted">${esc(why)}</span>`);
+  },
+  load,
+});
+</script>

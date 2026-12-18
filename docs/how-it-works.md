@@ -78,15 +78,30 @@ only the commands open to the network, through 4.6 never `ntpdata`
 or `selectdata`.  From 4.7 `chrony.conf` can open them; the list
 replaces the default, so it names every report chronymond reads:
 
-    opencommands sources sourcestats sourcename tracking ntpdata selectdata
+    opencommands sources sourcestats sourcename tracking ntpdata selectdata serverstats
 
-Without it chronymond names that line and exits.  chronyd answers
+Without it chronymond names that line and exits.  `serverstats` is
+optional: without it the Traffic page has no server counters, and the
+rest is recorded as before.  chronyd answers
 localhost and the hosts `cmdallow` allows; others it ignores, and
 chronymond records chronyd as down.  With `cmdratelimit`, a poll,
 four requests a source, may be over the limit.
 
 The package's unit runs chronymond as `_chrony` either way, for
 chronyd's logs and PID file.
+
+## Traffic
+
+The Traffic page shows chronyd as an NTP server: requests received,
+responses sent and requests dropped by rate limiting, per second, and
+the requests chronyd sent its own NTP sources, per hour.  chronymond
+records `serverstats`' counters at most a minute apart while they
+change; the page spreads the difference between two rows evenly over
+the time between them, and leaves out an interval in which a counter
+went back, chronyd having restarted.  Responses sent are the transmit
+timestamps chronyd counts, one as each response is made
+(`CLG_UpdateNtpStats`, clientlog.c); chrony before 4.4 does not count
+them, and the page shows received and dropped alone.
 
 ## Serving the network
 

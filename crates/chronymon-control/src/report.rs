@@ -332,3 +332,55 @@ pub struct Activity {
     /// Sources whose names are not yet resolved.
     pub unresolved: i32,
 }
+
+/// What `serverstats` reports: chronyd's counters as a server, since
+/// it started.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct ServerStats {
+    /// NTP requests received from clients.
+    pub ntp_received: u64,
+    /// NTP requests dropped by rate limiting.
+    pub ntp_dropped: u64,
+    /// Control (command) requests received, chronyc's and ours.
+    pub command_received: u64,
+    /// Control requests dropped by rate limiting.
+    pub command_dropped: u64,
+    /// Clients chronyd stopped logging, its client log full.
+    pub log_dropped: u64,
+    /// NTS-KE connections accepted.
+    pub nts_ke_accepted: u64,
+    /// NTS-KE connections dropped by rate limiting.
+    pub nts_ke_dropped: u64,
+    /// Authenticated NTP requests received.
+    pub ntp_authenticated: u64,
+    /// NTP requests in interleaved mode.
+    pub ntp_interleaved: u64,
+    /// Where the responses' timestamps were taken; chrony before 4.4
+    /// does not count them.
+    pub timestamps: Option<ServerTimestamps>,
+}
+
+impl ServerStats {
+    /// Responses sent to clients: one transmit timestamp is counted for
+    /// each, wherever it was taken (`CLG_UpdateNtpStats`, clientlog.c,
+    /// chrony 4.4 to 4.9).  `None` before chrony 4.4.
+    pub fn responses_sent(&self) -> Option<u64> {
+        self.timestamps.map(|t| {
+            t.daemon_transmit
+                .saturating_add(t.kernel_transmit)
+                .saturating_add(t.hardware_transmit)
+        })
+    }
+}
+
+/// `serverstats`' counts of the NTP server's timestamps, by where they
+/// were taken: received requests and transmitted responses.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct ServerTimestamps {
+    pub daemon_receive: u64,
+    pub daemon_transmit: u64,
+    pub kernel_receive: u64,
+    pub kernel_transmit: u64,
+    pub hardware_receive: u64,
+    pub hardware_transmit: u64,
+}

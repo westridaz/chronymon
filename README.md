@@ -10,8 +10,8 @@ them in a browser.
 | ![Sources: each source, and their offsets, delays and frequencies](docs/images/web-sources.png) | ![Refclocks: a PPS on a PTP pin flapping, then its pulses and the GPS receiver's fix lost, shaded across its charts](docs/images/web-refclocks.png) |
 | **Temperature** | **Fitting tempcomp** |
 | ![Temperature: the clock's frequency against the temperature, with linear and quadratic fits](docs/images/web-temperature.png) | ![Fit tempcomp: linear and quadratic tempcomp lines for chrony.conf](docs/images/web-temperature-fit.png) |
-| **Distribution** | |
-| ![Distribution: a histogram and percentiles of the offset](docs/images/web-distribution.png) | |
+| **Distribution** | **Traffic** |
+| ![Distribution: a histogram and percentiles of the offset](docs/images/web-distribution.png) | ![Traffic: NTP requests received, responses sent and dropped, and requests to sources](docs/images/web-traffic.png) |
 
 ![Kiosk: the clock's state and the time in large type, sources, events and a day of charts](docs/images/web-kiosk.png)
 

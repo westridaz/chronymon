@@ -14,7 +14,7 @@ use chronymon_control::report::ReferenceId;
 /// Bumped when the tables change shape, or what a column holds.  The
 /// daemon refuses a database of a later version rather than write into
 /// what it does not understand.
-pub const VERSION: i64 = 10;
+pub const VERSION: i64 = 11;
 
 /// The first schema with chronyd's log files' tables.  A database of
 /// schema 1 gains them, empty, on open: no migration but `TABLES`.
@@ -250,6 +250,11 @@ pub const TEMPCOMP_FROM_FIRST: i64 = 9;
 /// few lookups in it, not a read of every sample.  An older database
 /// gains it on open: no migration but `TABLES`.
 pub const PULSE_INDEX: i64 = 10;
+
+/// The first schema with `server_stats`, chronyd's counters as a
+/// server.  An older database gains it, empty, on open: no migration
+/// but `TABLES`.
+pub const SERVER_STATS: i64 = 11;
 
 /// A `tempcomp_since` for an older database with a `tempcomp` line
 /// recorded and none: its first daemon start.
@@ -626,6 +631,30 @@ pub(crate) const TABLES: &str = r"
     ) STRICT;
     CREATE INDEX IF NOT EXISTS gnss_device ON gnss(device, at);
     CREATE INDEX IF NOT EXISTS gnss_at ON gnss(at);
+
+    -- `serverstats`, chronyd's counters as a server since it started: a
+    -- row when its NTP counters changed and a minute has passed since
+    -- the last, and at once when they went back or chronyd restarted,
+    -- so a reset is never taken for traffic.  What was served between
+    -- two rows is their difference.  Control requests, the daemon's
+    -- own polls among them, change every poll and make no row alone.
+    CREATE TABLE IF NOT EXISTS server_stats (
+        at                INTEGER NOT NULL,
+        ntp_received      INTEGER NOT NULL,
+        ntp_dropped       INTEGER NOT NULL,
+        command_received  INTEGER NOT NULL,
+        command_dropped   INTEGER NOT NULL,
+        log_dropped       INTEGER NOT NULL,
+        nts_ke_accepted   INTEGER NOT NULL,
+        nts_ke_dropped    INTEGER NOT NULL,
+        ntp_authenticated INTEGER NOT NULL,
+        ntp_interleaved   INTEGER NOT NULL,
+        -- Responses sent: a transmit timestamp is counted for each as it
+        -- is made, wherever taken (`CLG_UpdateNtpStats`, clientlog.c).
+        -- NULL before chrony 4.4, which does not count them.
+        responses_sent    INTEGER
+    ) STRICT;
+    CREATE INDEX IF NOT EXISTS server_stats_at ON server_stats(at);
 
     -- How far each log file has been read, by inode, which survives
     -- logrotate's renames: a file grown since is read from here, one of

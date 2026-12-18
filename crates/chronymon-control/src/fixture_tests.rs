@@ -22,6 +22,7 @@ use crate::report::NtpData;
 use crate::report::ReferenceId;
 use crate::report::SelectData;
 use crate::report::SelectOptions;
+use crate::report::ServerStats;
 use crate::report::SourceData;
 use crate::report::SourceMode;
 use crate::report::SourceState;
@@ -96,7 +97,9 @@ fn decode<T: Decode>(fixture: &Fixture, (sent, received): &(Vec<u8>, Vec<u8>), o
     );
     let data_end = REQUEST_HEADER_LENGTH
         + match ours {
-            Request::SourceCount | Request::Tracking | Request::Activity => 0,
+            Request::SourceCount | Request::Tracking | Request::Activity | Request::ServerStats => {
+                0
+            }
             Request::SourceData(_) | Request::SourceStats(_) | Request::SelectData(_) => 4,
             Request::NtpData(_) | Request::SourceName(_) => 20,
         };
@@ -305,6 +308,44 @@ fn activity() {
             a.online, a.offline, a.burst_online, a.burst_offline, a.unresolved
         );
         assert_eq!(row, fixture.csv[0], "{}", fixture.path.display());
+    }
+}
+
+#[test]
+fn server_stats() {
+    for fixture in fixtures("serverstats") {
+        let s: ServerStats = decode(&fixture, &fixture.exchanges[0], Request::ServerStats);
+        // chronyc's order, not the reply's.
+        let mut row = vec![
+            s.ntp_received,
+            s.ntp_dropped,
+            s.command_received,
+            s.command_dropped,
+            s.log_dropped,
+            s.nts_ke_accepted,
+            s.nts_ke_dropped,
+            s.ntp_authenticated,
+            s.ntp_interleaved,
+        ];
+        let mut text: Vec<String> = row.drain(..).map(|v| v.to_string()).collect();
+        // Timestamps held and their span, not decoded: what chronyc
+        // printed, so the rest line up.
+        let printed: Vec<&str> = fixture.csv[0].split(',').collect();
+        text.extend(printed[9..11].iter().map(|v| (*v).to_owned()));
+        if let Some(t) = s.timestamps {
+            text.extend(
+                [
+                    t.daemon_receive,
+                    t.daemon_transmit,
+                    t.kernel_receive,
+                    t.kernel_transmit,
+                    t.hardware_receive,
+                    t.hardware_transmit,
+                ]
+                .map(|v| v.to_string()),
+            );
+        }
+        assert_eq!(text.join(","), fixture.csv[0], "{}", fixture.path.display());
     }
 }
 

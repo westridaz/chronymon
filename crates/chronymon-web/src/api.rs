@@ -112,7 +112,7 @@ fn seconds(stored: i64) -> f64 {
     stored as f64 / NANOSECONDS
 }
 
-fn now() -> f64 {
+pub(crate) fn now() -> f64 {
     let ms = Timestamp::now().as_millisecond() as f64;
     ms / 1e3
 }
@@ -283,6 +283,21 @@ fn asked(query: &str, points: usize) -> Result<Asked> {
 
 /// Why a range is refused whose end is before its start.
 const BACKWARD: &str = "the range ends before it starts";
+
+/// A refusal of a range that ends before it starts.
+pub(crate) fn refused_backward() -> anyhow::Error {
+    refused(BACKWARD.to_owned())
+}
+
+/// `from=` and `to=`, unix seconds, as a request gives them.
+pub(crate) fn range(query: &str) -> Result<(Option<f64>, Option<f64>)> {
+    Ok((number(query, "from")?, number(query, "to")?))
+}
+
+/// [`read`], for the other modules' answers.
+pub(crate) fn read_database<T>(path: &Path, f: impl Fn(&Reader) -> Result<T>) -> Result<T> {
+    read(path, f)
+}
 
 /// Add `bounds`' fields to `value`, an object.
 fn with(mut value: Value, bounds: Value) -> Value {

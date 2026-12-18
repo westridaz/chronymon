@@ -21,6 +21,7 @@ use serde_json::json;
 
 mod api;
 mod tempcomp;
+mod traffic;
 
 /// The pages, built in rather than read from disk: one file to install,
 /// and a running server cannot be made to serve something else by
@@ -38,6 +39,7 @@ const TEMPERATURE: &str = include_str!("temperature.html");
 const JOURNAL: &str = include_str!("journal.html");
 /// Percentiles and histograms over a range.
 const DISTRIBUTION: &str = include_str!("distribution.html");
+const TRAFFIC: &str = include_str!("traffic.html");
 /// One screen for an unattended display: the clock's state in large
 /// type and its history, with nothing to click; or other pages in turn.
 const KIOSK: &str = include_str!("kiosk.html");
@@ -177,6 +179,7 @@ fn main() -> Result<()> {
             "/temperature" => Response::ok(HTML, TEMPERATURE.to_owned()),
             "/journal" => Response::ok(HTML, JOURNAL.to_owned()),
             "/distribution" => Response::ok(HTML, DISTRIBUTION.to_owned()),
+            "/traffic" => Response::ok(HTML, TRAFFIC.to_owned()),
             "/kiosk" => Response::ok(HTML, KIOSK_SERVED.clone()),
             "/style.css" => Response::ok(CSS, STYLE.to_owned()),
             "/common.js" => Response::ok(JAVASCRIPT, COMMON.to_owned()),
@@ -191,6 +194,7 @@ fn main() -> Result<()> {
             "/api/events" => json(api::events(database, query)),
             "/api/keys" => json(api::keys(database, query)),
             "/api/distribution" => json(api::distribution(database, query)),
+            "/api/traffic" => json(traffic::traffic(database, query)),
             _ => Response::not_found(),
         }
     })?;
