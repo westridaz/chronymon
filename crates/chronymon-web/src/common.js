@@ -149,7 +149,7 @@ let remembered = location.search;
 const CARRIED = ["last", "from", "to"];
 
 // Point the links between pages at the same range, so moving from one
-// to another keeps it rather than falling back to the default hour.
+// to another keeps it rather than falling back to the default day.
 function carry() {
   const here = new URLSearchParams(location.search);
   const q = new URLSearchParams();
