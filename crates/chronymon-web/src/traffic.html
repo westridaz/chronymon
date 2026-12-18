@@ -15,11 +15,11 @@
 <nav class="panel nav">
   <a href="/">Live</a>
   <a href="/sources">Sources</a>
+  <a href="/traffic" aria-current="page">Traffic</a>
   <a href="/refclocks">Refclocks</a>
   <a href="/temperature">Temperature</a>
   <a href="/journal">Journal</a>
   <a href="/distribution">Distribution</a>
-  <a href="/traffic" aria-current="page">Traffic</a>
 </nav>
 
 <div class="panel">
@@ -71,7 +71,6 @@ const share = (part, of) => (part == null || !of ? "" : ` (${((100 * part) / of)
 
 function rangeTiles(d, bounds) {
   const t = d.totals;
-  const span = d.to - d.from;
   return [
     { k: "requests received", v: whole(t.received) },
     {
@@ -80,7 +79,11 @@ function rangeTiles(d, bounds) {
       hint: t.sent == null ? "chrony before 4.4 does not count responses" : "",
     },
     { k: `dropped${share(t.dropped, t.received)}`, v: whole(t.dropped), tone: t.dropped > 0 ? "warn" : "" },
-    { k: "average req/s", v: perSecond(span > 0 ? t.received / span : null) },
+    {
+      k: "average req/s",
+      v: perSecond(t.covered > 0 ? t.received / t.covered : null),
+      hint: "over the part of the range with counters recorded",
+    },
     {
       k: d.peak ? `peak req/s, ${local(d.peak.at)}` : "peak req/s",
       v: perSecond(d.peak?.rate),

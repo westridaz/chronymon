@@ -176,6 +176,9 @@ fn served(grid: &Grid, rows: &[ServerCounts]) -> Value {
         "sent": if counts_sent { json!(rates(&sent.sums, &sent.covered)) } else { Value::Null },
         "dropped": rates(&dropped.sums, &dropped.covered),
         "totals": {
+            // Seconds of the range with counters either side: what an
+            // average is over, not the whole range.
+            "covered": received.covered.iter().sum::<f64>(),
             "received": received.total.round(),
             "sent": counts_sent.then(|| sent.total.round()),
             "dropped": dropped.total.round(),
@@ -305,6 +308,7 @@ mod tests {
         assert!((received[9].as_f64().expect("a rate") - 1.0).abs() < 1e-9);
         assert!(received[10].is_null());
         assert_eq!(got["totals"]["received"], json!(600.0));
+        assert_eq!(got["totals"]["covered"], json!(600.0));
         assert_eq!(got["totals"]["sent"], json!(590.0));
         assert!((got["peak"]["rate"].as_f64().expect("a peak") - 1.0).abs() < 1e-9);
     }
