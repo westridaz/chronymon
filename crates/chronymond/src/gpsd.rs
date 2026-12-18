@@ -26,6 +26,7 @@ use chronymon::event::EventKind;
 use chronymon_log::schema::Trouble;
 use chronymon_log::writer::Batch;
 use chronymon_log::writer::Gnss;
+use chronymon_log::writer::GnssConstellation;
 use jiff::Timestamp;
 use serde_json::Value;
 
@@ -115,8 +116,13 @@ enum Message {
         status: Option<i64>,
     },
     /// A SKY that lists its satellites: a device's satellites used and
-    /// seen and its dilutions of precision.
-    Sky { device: String, sky: Sky },
+    /// seen and its dilutions of precision, and its satellites by
+    /// constellation.
+    Sky {
+        device: String,
+        sky: Sky,
+        constellations: Vec<GnssConstellation>,
+    },
 }
 
 /// A SKY's figures, as kept.
@@ -129,6 +135,70 @@ struct Sky {
     hdop: Option<f64>,
     vdop: Option<f64>,
     tdop: Option<f64>,
+}
+
+/// The constellations by gpsd's `gnssid` (`gpsd_json(5)`, 3.25).
+const CONSTELLATIONS: [&str; 8] = [
+    "GPS", "SBAS", "Galileo", "BeiDou", "IMES", "QZSS", "GLONASS", "NavIC",
+];
+
+/// A satellite's constellation: by its `gnssid`, or, from a receiver
+/// that gives none, by gpsd's PRN ranges for NMEA (`gpsd_json(5)`).
+fn constellation(satellite: &Value) -> &'static str {
+    if let Some(id) = satellite.get("gnssid").and_then(Value::as_u64) {
+        return usize::try_from(id)
+            .ok()
+            .and_then(|id| CONSTELLATIONS.get(id).copied())
+            .unwrap_or("other");
+    }
+    match satellite.get("PRN").and_then(Value::as_i64).unwrap_or(0) {
+        1..=32 => "GPS",
+        33..=64 | 120..=158 => "SBAS",
+        65..=96 => "GLONASS",
+        193..=202 => "QZSS",
+        201..=237 | 401..=437 => "BeiDou",
+        301..=336 => "Galileo",
+        _ => "other",
+    }
+}
+
+/// A SKY's satellites by constellation, in [`CONSTELLATIONS`]' order.
+fn constellations(satellites: &[Value]) -> Vec<GnssConstellation> {
+    let mean = |values: &[f64]| {
+        (!values.is_empty()).then(|| values.iter().sum::<f64>() / values.len() as f64)
+    };
+    let mut names: Vec<&str> = CONSTELLATIONS.to_vec();
+    names.push("other");
+    names
+        .into_iter()
+        .filter_map(|name| {
+            let mine: Vec<&Value> = satellites
+                .iter()
+                .filter(|s| constellation(s) == name)
+                .collect();
+            if mine.is_empty() {
+                return None;
+            }
+            let used = |s: &&&Value| s.get("used").and_then(Value::as_bool) == Some(true);
+            // gpsd gives 0, or nothing, for a satellite it has no
+            // signal of.
+            let snr = |s: &&Value| s.get("ss").and_then(Value::as_f64).filter(|ss| *ss > 0.0);
+            let all: Vec<f64> = mine.iter().filter_map(snr).collect();
+            let of_used: Vec<f64> = mine
+                .iter()
+                .filter(used)
+                .copied()
+                .filter_map(|s| snr(&s))
+                .collect();
+            Some(GnssConstellation {
+                name: name.to_owned(),
+                seen: mine.len() as u64,
+                used: mine.iter().filter(used).count() as u64,
+                snr_mean: mean(&all),
+                snr_used_mean: mean(&of_used),
+            })
+        })
+        .collect()
 }
 
 /// The message one line of gpsd's says, if any of interest.
@@ -163,6 +233,9 @@ fn message(line: &str) -> Option<Message> {
             };
             Some(Message::Sky {
                 device,
+                constellations: satellites
+                    .map(|list| constellations(list))
+                    .unwrap_or_default(),
                 sky: Sky {
                     used: integer("uSat").or_else(|| counted(true)),
                     seen: integer("nSat").or_else(|| counted(false)),
@@ -213,6 +286,10 @@ struct Device {
     /// Its last TPV's mode and status, none before one.
     tpv: Option<(i64, Option<i64>)>,
     sky: Sky,
+    /// Its satellites by constellation, as its last SKY listed them.
+    constellations: Vec<GnssConstellation>,
+    /// When they were last written, in seconds.
+    constellations_at: Option<f64>,
     /// When its last TPV came, in seconds.
     tpv_at: f64,
     /// The row last written, and when, in seconds.
@@ -340,6 +417,15 @@ impl Gpsd {
                 device.written = Some(row);
                 device.written_at = now;
             }
+            // The signal changes with every SKY: a row a minute.
+            if !device.constellations.is_empty()
+                && device
+                    .constellations_at
+                    .is_none_or(|written| now - written >= SKY_EVERY)
+            {
+                batch.gnss_constellations(at, name, &device.constellations)?;
+                device.constellations_at = Some(now);
+            }
         }
         Ok(())
     }
@@ -399,7 +485,15 @@ impl Gpsd {
                     journal.push((kind, format!("{name}: mode {mode}, status {status}")));
                 }
             }
-            Message::Sky { device, sky } => self.devices.entry(device).or_default().sky = sky,
+            Message::Sky {
+                device,
+                sky,
+                constellations,
+            } => {
+                let device = self.devices.entry(device).or_default();
+                device.sky = sky;
+                device.constellations = constellations;
+            }
         }
         journal
     }
@@ -433,6 +527,13 @@ mod tests {
             message(SKY),
             Some(Message::Sky {
                 device: ACM.to_owned(),
+                constellations: vec![GnssConstellation {
+                    name: "GPS".to_owned(),
+                    seen: 2,
+                    used: 1,
+                    snr_mean: None,
+                    snr_used_mean: None,
+                }],
                 sky: Sky {
                     used: Some(9),
                     seen: Some(14),
@@ -458,6 +559,35 @@ mod tests {
             panic!("a SKY");
         };
         assert_eq!((sky.used, sky.seen), (Some(2), Some(3)));
+    }
+
+    #[test]
+    fn counts_satellites_by_constellation_with_their_signal() {
+        // A u-blox's gnssids, and an NMEA receiver's PRNs alone.
+        let satellites: Vec<Value> = serde_json::from_str(
+            r#"[{"gnssid":0,"svid":5,"ss":42,"used":true},
+                {"gnssid":0,"svid":12,"ss":30,"used":false},
+                {"gnssid":2,"svid":3,"ss":38,"used":true},
+                {"gnssid":2,"svid":8,"ss":0,"used":false},
+                {"PRN":133,"ss":36,"used":false},
+                {"PRN":70,"ss":33,"used":true}]"#,
+        )
+        .expect("JSON");
+        let got = constellations(&satellites);
+        let row = |name: &str| got.iter().find(|c| c.name == name).expect(name).clone();
+        assert_eq!(
+            got.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(),
+            ["GPS", "SBAS", "Galileo", "GLONASS"]
+        );
+        let gps = row("GPS");
+        assert_eq!(
+            (gps.seen, gps.used, gps.snr_mean, gps.snr_used_mean),
+            (2, 1, Some(36.0), Some(42.0))
+        );
+        // No signal is not a signal of 0.
+        let galileo = row("Galileo");
+        assert_eq!((galileo.seen, galileo.snr_mean), (2, Some(38.0)));
+        assert_eq!(row("SBAS").used, 0);
     }
 
     #[test]
@@ -564,11 +694,17 @@ mod tests {
         // A satellite flipping in and out of use: written once a minute
         // at most, the latest count.
         let flipped = || {
-            let Some(Message::Sky { device, sky }) = message(SKY) else {
+            let Some(Message::Sky {
+                device,
+                sky,
+                constellations,
+            }) = message(SKY)
+            else {
                 panic!("a SKY");
             };
             Message::Sky {
                 device,
+                constellations,
                 sky: Sky {
                     used: Some(10),
                     ..sky

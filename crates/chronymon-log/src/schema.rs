@@ -14,7 +14,7 @@ use chronymon_control::report::ReferenceId;
 /// Bumped when the tables change shape, or what a column holds.  The
 /// daemon refuses a database of a later version rather than write into
 /// what it does not understand.
-pub const VERSION: i64 = 11;
+pub const VERSION: i64 = 12;
 
 /// The first schema with chronyd's log files' tables.  A database of
 /// schema 1 gains them, empty, on open: no migration but `TABLES`.
@@ -255,6 +255,15 @@ pub const PULSE_INDEX: i64 = 10;
 /// server.  An older database gains it, empty, on open: no migration
 /// but `TABLES`.
 pub const SERVER_STATS: i64 = 11;
+
+/// The first schema with `host_health`, `client_counts`, `client_top`,
+/// `pool_score` and `gnss_constellation`.  An older database gains them, empty, on open: no
+/// migration but `TABLES`.
+pub const HEALTH: i64 = 12;
+
+/// The `meta` key of the address the NTP Pool knows this server by,
+/// whose score `pool_score` holds; none when not asked for.
+pub(crate) const POOL_ADDRESS: &str = "pool_address";
 
 /// A `tempcomp_since` for an older database with a `tempcomp` line
 /// recorded and none: its first daemon start.
@@ -655,6 +664,76 @@ pub(crate) const TABLES: &str = r"
         responses_sent    INTEGER
     ) STRICT;
     CREATE INDEX IF NOT EXISTS server_stats_at ON server_stats(at);
+
+    -- The host chronyd runs on, a row a minute: its CPU's temperature,
+    -- in degrees Celsius, NULL without a thermal zone; the load
+    -- averages; memory, bytes, NULL when /proc/meminfo is not read;
+    -- and bytes received and sent on every interface but loopback since
+    -- boot, whose differences are the traffic.
+    CREATE TABLE IF NOT EXISTS host_health (
+        at               INTEGER NOT NULL,
+        cpu_temperature  REAL,
+        load1            REAL    NOT NULL,
+        load5            REAL    NOT NULL,
+        load15           REAL    NOT NULL,
+        memory_total     INTEGER,
+        memory_available INTEGER,
+        rx_bytes         INTEGER NOT NULL,
+        tx_bytes         INTEGER NOT NULL
+    ) STRICT;
+    CREATE INDEX IF NOT EXISTS host_health_at ON host_health(at);
+
+    -- chronyd's client log (`clients`), counted every few minutes: its
+    -- NTP clients, of them those over IPv4 and IPv6, and those whose
+    -- last request was within `window` seconds.  The log holds as many
+    -- clients as `clientloglimit` allows, the oldest dropped.
+    CREATE TABLE IF NOT EXISTS client_counts (
+        at      INTEGER NOT NULL,
+        clients INTEGER NOT NULL,
+        ipv4    INTEGER NOT NULL,
+        ipv6    INTEGER NOT NULL,
+        active  INTEGER NOT NULL,
+        window  INTEGER NOT NULL
+    ) STRICT;
+    CREATE INDEX IF NOT EXISTS client_counts_at ON client_counts(at);
+
+    -- The busiest NTP clients as last counted, by requests, replaced at
+    -- each count.  `interval`, log2 seconds between requests, NULL
+    -- when chronyd cannot say; `last_ago`, seconds before `at`.
+    CREATE TABLE IF NOT EXISTS client_top (
+        rank      INTEGER PRIMARY KEY,
+        at        INTEGER NOT NULL,
+        address   TEXT    NOT NULL,
+        ntp_hits  INTEGER NOT NULL,
+        ntp_drops INTEGER NOT NULL,
+        interval  INTEGER,
+        last_ago  INTEGER
+    ) STRICT;
+
+    -- What gpsd's SKY says of each receiver's satellites, by
+    -- constellation ('GPS', 'SBAS', 'Galileo', 'BeiDou', 'IMES', 'QZSS',
+    -- 'GLONASS', 'NavIC', or 'other'), a row each at most a minute
+    -- apart: those seen, those used, and their mean signal-to-noise
+    -- ratios, dB-Hz, of those with one, NULL when none has.
+    CREATE TABLE IF NOT EXISTS gnss_constellation (
+        at            INTEGER NOT NULL,
+        device        TEXT    NOT NULL,
+        constellation TEXT    NOT NULL,
+        seen          INTEGER NOT NULL,
+        used          INTEGER NOT NULL,
+        snr_mean      REAL,
+        snr_used_mean REAL
+    ) STRICT;
+    CREATE INDEX IF NOT EXISTS gnss_constellation_at ON gnss_constellation(at);
+
+    -- The NTP Pool's score of this server, as its scores API gives it
+    -- (`/scores/IP/json`): a row per score, at the pool's time.
+    CREATE TABLE IF NOT EXISTS pool_score (
+        at     INTEGER PRIMARY KEY,
+        score  REAL NOT NULL,
+        step   REAL NOT NULL,
+        offset REAL
+    ) STRICT;
 
     -- How far each log file has been read, by inode, which survives
     -- logrotate's renames: a file grown since is read from here, one of

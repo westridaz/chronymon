@@ -48,6 +48,7 @@ use crate::error::Error;
 use crate::error::Result;
 use crate::schema::CHRONY_CONFIG_ERROR;
 use crate::schema::COMMIT_INTERVAL;
+use crate::schema::POOL_ADDRESS;
 use crate::schema::REFCLOCK_LOCKS;
 use crate::schema::RefclockLock;
 use crate::schema::TEMPCOMP;
@@ -757,6 +758,143 @@ pub struct Transmitted {
     /// Unix nanoseconds.
     pub at: i64,
     pub total: i64,
+}
+
+/// One row of `host_health`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct HostHealthRow {
+    /// Unix nanoseconds.
+    pub at: i64,
+    /// Degrees Celsius.
+    pub cpu_temperature: Option<f64>,
+    /// Load averages over 1, 5 and 15 minutes.
+    pub load: [f64; 3],
+    /// Bytes.
+    pub memory_total: Option<i64>,
+    pub memory_available: Option<i64>,
+    /// Bytes since boot, every interface but loopback.
+    pub rx_bytes: i64,
+    pub tx_bytes: i64,
+}
+
+/// One row of `client_counts`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ClientCountsRow {
+    /// Unix nanoseconds.
+    pub at: i64,
+    pub clients: i64,
+    pub ipv4: i64,
+    pub ipv6: i64,
+    /// Clients whose last request was within `window` seconds.
+    pub active: i64,
+    pub window: i64,
+}
+
+/// One row of `client_top`, by rank.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TopClientRow {
+    /// Unix nanoseconds, when counted.
+    pub at: i64,
+    pub address: String,
+    pub ntp_hits: i64,
+    pub ntp_drops: i64,
+    /// Log2 seconds between requests.
+    pub interval: Option<i64>,
+    /// Seconds since its last request, as of `at`.
+    pub last_ago: Option<i64>,
+}
+
+/// A receiver's latest fix and satellites, from `gnss`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct GnssLatest {
+    pub device: String,
+    /// Unix nanoseconds.
+    pub at: i64,
+    /// TPV's mode: 0 unknown, 1 no fix, 2 2D, 3 3D.
+    pub mode: i64,
+    /// TPV's status: 7 a surveyed-in position.
+    pub status: Option<i64>,
+    pub satellites_used: Option<i64>,
+    pub satellites_seen: Option<i64>,
+    pub pdop: Option<f64>,
+    pub tdop: Option<f64>,
+}
+
+/// One constellation of a receiver's satellites, from
+/// `gnss_constellation`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ConstellationRow {
+    pub device: String,
+    /// Unix nanoseconds.
+    pub at: i64,
+    pub name: String,
+    pub seen: i64,
+    pub used: i64,
+    /// dB-Hz.
+    pub snr_mean: Option<f64>,
+    pub snr_used_mean: Option<f64>,
+}
+
+/// A receiver's satellites at one time, every constellation together.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SkyPoint {
+    /// Unix nanoseconds.
+    pub at: i64,
+    pub seen: i64,
+    pub used: i64,
+    /// The mean signal-to-noise ratio of the satellites used, dB-Hz,
+    /// each constellation's weighted by its satellites.
+    pub snr_used_mean: Option<f64>,
+}
+
+/// One row of `pool_score`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PoolScoreRow {
+    /// Unix nanoseconds, the pool's time.
+    pub at: i64,
+    pub score: f64,
+    pub step: f64,
+    /// Seconds.
+    pub offset: Option<f64>,
+}
+
+const HOST_HEALTH: &str = "at, cpu_temperature, load1, load5, load15, memory_total,
+    memory_available, rx_bytes, tx_bytes";
+
+fn host_health_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<HostHealthRow> {
+    Ok(HostHealthRow {
+        at: row.get(0)?,
+        cpu_temperature: row.get(1)?,
+        load: [row.get(2)?, row.get(3)?, row.get(4)?],
+        memory_total: row.get(5)?,
+        memory_available: row.get(6)?,
+        rx_bytes: row.get(7)?,
+        tx_bytes: row.get(8)?,
+    })
+}
+
+const CLIENT_COUNTS: &str = "at, clients, ipv4, ipv6, active, window";
+
+fn client_counts_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<ClientCountsRow> {
+    Ok(ClientCountsRow {
+        at: row.get(0)?,
+        clients: row.get(1)?,
+        ipv4: row.get(2)?,
+        ipv6: row.get(3)?,
+        active: row.get(4)?,
+        window: row.get(5)?,
+    })
+}
+
+const POOL_SCORE: &str = "at, score, step, offset";
+
+fn pool_score_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<PoolScoreRow> {
+    Ok(PoolScoreRow {
+        at: row.get(0)?,
+        score: row.get(1)?,
+        step: row.get(2)?,
+        offset: row.get(3)?,
+    })
 }
 
 /// `server_stats`' columns, as [`ServerCounts`] reads them.
@@ -1993,6 +2131,220 @@ impl Reader {
         Ok(statement
             .query_map(params![from, to], server_counts)?
             .collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+
+    /// `columns` of `table`'s rows from `from` to `to`, unix seconds,
+    /// oldest first, the last row before `from` ahead of them when
+    /// `before`: a counter's difference across `from` is then in the
+    /// range.  None from a database without the table.
+    fn rows_between<T>(
+        &self,
+        table: &str,
+        columns: &str,
+        (from, to): (f64, f64),
+        before: bool,
+        each: impl Fn(&rusqlite::Row<'_>) -> rusqlite::Result<T>,
+    ) -> Result<Vec<T>> {
+        if !self.has_table(table)? {
+            return Ok(Vec::new());
+        }
+        let (from, to, _) = Window {
+            from,
+            to,
+            points: MIN_POINTS,
+        }
+        .stored();
+        let earlier = if before {
+            format!(
+                "SELECT {columns} FROM (SELECT {columns} FROM {table} WHERE at < ?1
+                     ORDER BY at DESC LIMIT 1) UNION ALL "
+            )
+        } else {
+            String::new()
+        };
+        let sql = format!(
+            "{earlier}SELECT {columns} FROM {table} WHERE at >= ?1 AND at <= ?2 ORDER BY at"
+        );
+        let mut statement = self.connection.prepare(&sql)?;
+        Ok(statement
+            .query_map(params![from, to], each)?
+            .collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+
+    /// `table`'s newest row, if it has one.
+    fn newest<T>(
+        &self,
+        table: &str,
+        columns: &str,
+        each: impl FnOnce(&rusqlite::Row<'_>) -> rusqlite::Result<T>,
+    ) -> Result<Option<T>> {
+        if !self.has_table(table)? {
+            return Ok(None);
+        }
+        Ok(self
+            .connection
+            .query_row(
+                &format!("SELECT {columns} FROM {table} ORDER BY at DESC LIMIT 1"),
+                [],
+                each,
+            )
+            .optional()?)
+    }
+
+    /// The host's health from `from` to `to`, unix seconds, the last
+    /// row before ahead of them.
+    pub fn host_health(&self, from: f64, to: f64) -> Result<Vec<HostHealthRow>> {
+        self.rows_between(
+            "host_health",
+            HOST_HEALTH,
+            (from, to),
+            true,
+            host_health_row,
+        )
+    }
+
+    /// The host's health as last read.
+    pub fn latest_host_health(&self) -> Result<Option<HostHealthRow>> {
+        self.newest("host_health", HOST_HEALTH, host_health_row)
+    }
+
+    /// chronyd's client log's counts from `from` to `to`, unix seconds.
+    pub fn client_counts(&self, from: f64, to: f64) -> Result<Vec<ClientCountsRow>> {
+        self.rows_between(
+            "client_counts",
+            CLIENT_COUNTS,
+            (from, to),
+            false,
+            client_counts_row,
+        )
+    }
+
+    /// chronyd's client log as last counted.
+    pub fn latest_client_counts(&self) -> Result<Option<ClientCountsRow>> {
+        self.newest("client_counts", CLIENT_COUNTS, client_counts_row)
+    }
+
+    /// The busiest clients as last counted, busiest first.
+    pub fn top_clients(&self) -> Result<Vec<TopClientRow>> {
+        if !self.has_table("client_top")? {
+            return Ok(Vec::new());
+        }
+        let mut statement = self.connection.prepare(
+            "SELECT at, address, ntp_hits, ntp_drops, interval, last_ago FROM client_top
+             ORDER BY rank",
+        )?;
+        Ok(statement
+            .query_map([], |row| {
+                Ok(TopClientRow {
+                    at: row.get(0)?,
+                    address: row.get(1)?,
+                    ntp_hits: row.get(2)?,
+                    ntp_drops: row.get(3)?,
+                    interval: row.get(4)?,
+                    last_ago: row.get(5)?,
+                })
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+
+    /// Each receiver's latest row of `gnss`.
+    pub fn gnss_latest(&self) -> Result<Vec<GnssLatest>> {
+        if !self.has_table("gnss")? {
+            return Ok(Vec::new());
+        }
+        let mut statement = self.connection.prepare(
+            "SELECT device, at, mode, status, satellites_used, satellites_seen, pdop, tdop
+             FROM gnss AS g WHERE at = (SELECT MAX(at) FROM gnss WHERE device = g.device)
+             ORDER BY device",
+        )?;
+        Ok(statement
+            .query_map([], |row| {
+                Ok(GnssLatest {
+                    device: row.get(0)?,
+                    at: row.get(1)?,
+                    mode: row.get(2)?,
+                    status: row.get(3)?,
+                    satellites_used: row.get(4)?,
+                    satellites_seen: row.get(5)?,
+                    pdop: row.get(6)?,
+                    tdop: row.get(7)?,
+                })
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+
+    /// Each receiver's satellites by constellation, as last written.
+    pub fn latest_constellations(&self) -> Result<Vec<ConstellationRow>> {
+        if !self.has_table("gnss_constellation")? {
+            return Ok(Vec::new());
+        }
+        let mut statement = self.connection.prepare(
+            "SELECT device, at, constellation, seen, used, snr_mean, snr_used_mean
+             FROM gnss_constellation AS c
+             WHERE at = (SELECT MAX(at) FROM gnss_constellation WHERE device = c.device)
+             ORDER BY device, rowid",
+        )?;
+        Ok(statement
+            .query_map([], |row| {
+                Ok(ConstellationRow {
+                    device: row.get(0)?,
+                    at: row.get(1)?,
+                    name: row.get(2)?,
+                    seen: row.get(3)?,
+                    used: row.get(4)?,
+                    snr_mean: row.get(5)?,
+                    snr_used_mean: row.get(6)?,
+                })
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+
+    /// `device`'s satellites from `from` to `to`, unix seconds, every
+    /// constellation together at each time.
+    pub fn sky(&self, device: &str, from: f64, to: f64) -> Result<Vec<SkyPoint>> {
+        if !self.has_table("gnss_constellation")? {
+            return Ok(Vec::new());
+        }
+        let (from, to, _) = Window {
+            from,
+            to,
+            points: MIN_POINTS,
+        }
+        .stored();
+        let mut statement = self.connection.prepare(
+            "SELECT at, SUM(seen), SUM(used),
+                 SUM(snr_used_mean * used) / NULLIF(SUM(CASE WHEN snr_used_mean IS NULL
+                     THEN 0 ELSE used END), 0)
+             FROM gnss_constellation WHERE device = ?1 AND at >= ?2 AND at <= ?3
+             GROUP BY at ORDER BY at",
+        )?;
+        Ok(statement
+            .query_map(params![device, from, to], |row| {
+                Ok(SkyPoint {
+                    at: row.get(0)?,
+                    seen: row.get(1)?,
+                    used: row.get(2)?,
+                    snr_used_mean: row.get(3)?,
+                })
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+
+    /// The NTP Pool's scores from `from` to `to`, unix seconds.
+    pub fn pool_scores(&self, from: f64, to: f64) -> Result<Vec<PoolScoreRow>> {
+        self.rows_between("pool_score", POOL_SCORE, (from, to), false, pool_score_row)
+    }
+
+    /// The NTP Pool's latest score.
+    pub fn latest_pool_score(&self) -> Result<Option<PoolScoreRow>> {
+        self.newest("pool_score", POOL_SCORE, pool_score_row)
+    }
+
+    /// The address the NTP Pool's scores are of, if asked for.
+    pub fn pool_address(&self) -> Result<Option<String>> {
+        Ok(self
+            .meta(POOL_ADDRESS)?
+            .filter(|address| !address.is_empty()))
     }
 
     /// chronyd's latest server counters, if any were recorded.

@@ -1,0 +1,304 @@
+//! `/api/health`: the host's temperature, load, memory and traffic, and
+//! the NTP Pool's score; and `/api/clients`: chronyd's client log as
+//! counted.  Bucketed on [`Grid`]: a gauge by its mean, a counter, the
+//! bytes sent and received, by its rate, as `/api/traffic` does.
+
+use std::path::Path;
+
+use anyhow::Result;
+use chronymon_log::reader::ConstellationRow;
+use chronymon_log::reader::HostHealthRow;
+use chronymon_log::reader::Reader;
+use chronymon_log::reader::SkyPoint;
+use serde_json::Value;
+use serde_json::json;
+
+use crate::api;
+use crate::traffic::DEFAULT_RANGE;
+use crate::traffic::Grid;
+use crate::traffic::Series;
+use crate::traffic::rates;
+use crate::traffic::seconds;
+
+/// The most pool scores or client counts sent as they are: past it,
+/// every so many.
+const MOST_POINTS: usize = 2000;
+
+/// A gauge's mean in each bucket, null where none fell.
+fn means(grid: &Grid, points: impl Iterator<Item = (f64, Option<f64>)>) -> Vec<Value> {
+    let n = grid.len();
+    let (mut sums, mut counts) = (vec![0.0; n], vec![0u32; n]);
+    for (t, v) in points {
+        if let (Some(i), Some(v)) = (grid.index(t), v) {
+            sums[i] += v;
+            counts[i] += 1;
+        }
+    }
+    sums.iter()
+        .zip(&counts)
+        .map(|(s, c)| {
+            if *c > 0 {
+                json!(s / f64::from(*c))
+            } else {
+                Value::Null
+            }
+        })
+        .collect()
+}
+
+/// Every so many of `rows`, so at most [`MOST_POINTS`], the newest kept.
+fn thinned<T: Clone>(rows: &[T]) -> Vec<T> {
+    let every = rows.len().div_ceil(MOST_POINTS).max(1);
+    let mut kept: Vec<T> = rows.iter().rev().step_by(every).cloned().collect();
+    kept.reverse();
+    kept
+}
+
+/// The range a request asks for: `from=` and `to=`, unix seconds, a
+/// day to now by default.
+fn range(query: &str) -> Result<(f64, f64)> {
+    let (from, to) = api::range(query)?;
+    let to = to.unwrap_or_else(api::now);
+    let from = from
+        .filter(|from| *from > 0.0)
+        .unwrap_or(to - DEFAULT_RANGE);
+    if from > to {
+        return Err(api::refused_backward());
+    }
+    Ok((from, to))
+}
+
+/// Bytes per second received and sent, from consecutive rows; an
+/// interval the counters went back in, a reboot, is left out.
+fn traffic(grid: &Grid, rows: &[HostHealthRow]) -> (Vec<Value>, Vec<Value>) {
+    let n = grid.len();
+    let (mut rx, mut tx) = (Series::new(n), Series::new(n));
+    for pair in rows.windows(2) {
+        let (before, now) = (&pair[0], &pair[1]);
+        if now.rx_bytes < before.rx_bytes || now.tx_bytes < before.tx_bytes {
+            continue;
+        }
+        let (a, b) = (seconds(before.at), seconds(now.at));
+        rx.add(grid, a, b, (now.rx_bytes - before.rx_bytes) as f64);
+        tx.add(grid, a, b, (now.tx_bytes - before.tx_bytes) as f64);
+    }
+    (rates(&rx.sums, &rx.covered), rates(&tx.sums, &tx.covered))
+}
+
+fn health_of(reader: &Reader, from: f64, to: f64) -> Result<Value> {
+    let grid = Grid::new(from, to);
+    let rows = reader.host_health(grid.from, to)?;
+    let at = |r: &HostHealthRow| seconds(r.at);
+    let memory_used = |r: &HostHealthRow| match (r.memory_total, r.memory_available) {
+        (Some(total), Some(available)) if total > 0 => Some(1.0 - available as f64 / total as f64),
+        _ => None,
+    };
+    let (rx, tx) = traffic(&grid, &rows);
+    let latest = reader.latest_host_health()?.map(|r| {
+        json!({
+            "at": at(&r),
+            "cpu_temperature": r.cpu_temperature,
+            "load": r.load,
+            "memory_total": r.memory_total,
+            "memory_available": r.memory_available,
+            "memory_used": memory_used(&r),
+        })
+    });
+    let scores = thinned(&reader.pool_scores(from, to)?);
+    let pool = json!({
+        "address": reader.pool_address()?,
+        "latest": reader.latest_pool_score()?.map(|s| json!({ "at": seconds(s.at), "score": s.score })),
+        "t": scores.iter().map(|s| seconds(s.at)).collect::<Vec<_>>(),
+        "score": scores.iter().map(|s| s.score).collect::<Vec<_>>(),
+    });
+    Ok(json!({
+        "from": from,
+        "to": to,
+        "width": grid.width,
+        "t": grid.starts(),
+        "cpu_temperature": means(&grid, rows.iter().map(|r| (at(r), r.cpu_temperature))),
+        "load": means(&grid, rows.iter().map(|r| (at(r), Some(r.load[0])))),
+        "memory_used": means(&grid, rows.iter().map(|r| (at(r), memory_used(r)))),
+        "rx": rx,
+        "tx": tx,
+        "latest": latest,
+        "pool": pool,
+    }))
+}
+
+/// `/api/health?from=&to=`.
+pub(crate) fn health(path: &Path, query: &str) -> Result<Value> {
+    let (from, to) = range(query)?;
+    api::read_database(path, |reader| health_of(reader, from, to))
+}
+
+/// A fix in words: gpsd's TPV mode, and status 7, a timing receiver's
+/// surveyed-in position.
+fn fix_words(mode: i64, status: Option<i64>) -> &'static str {
+    match (mode, status) {
+        (_, Some(7)) => "time fix",
+        (3, _) => "3D fix",
+        (2, _) => "2D fix",
+        (1, _) => "no fix",
+        _ => "unknown",
+    }
+}
+
+/// `/api/gnss?from=&to=`: each receiver's fix and satellites now, by
+/// constellation, and its satellites and signal over the range.
+pub(crate) fn gnss(path: &Path, query: &str) -> Result<Value> {
+    let (from, to) = range(query)?;
+    api::read_database(path, |reader| {
+        let grid = Grid::new(from, to);
+        let constellations = reader.latest_constellations()?;
+        let receivers: Vec<Value> = reader
+            .gnss_latest()?
+            .into_iter()
+            .map(|g| {
+                let sky = reader.sky(&g.device, grid.from, to)?;
+                let at = |p: &SkyPoint| seconds(p.at);
+                let mine: Vec<Value> = constellations
+                    .iter()
+                    .filter(|c| c.device == g.device)
+                    .map(|c| {
+                        json!({
+                            "name": c.name,
+                            "seen": c.seen,
+                            "used": c.used,
+                            "snr_mean": c.snr_mean,
+                            "snr_used_mean": c.snr_used_mean,
+                        })
+                    })
+                    .collect();
+                let snr_now = sky.last().and_then(|p| p.snr_used_mean);
+                // The constellations' totals where they are listed: the
+                // same SKY the table and the chart are of.
+                let total = |count: fn(&ConstellationRow) -> i64, fallback: Option<i64>| {
+                    if constellations.iter().any(|c| c.device == g.device) {
+                        Some(
+                            constellations
+                                .iter()
+                                .filter(|c| c.device == g.device)
+                                .map(count)
+                                .sum(),
+                        )
+                    } else {
+                        fallback
+                    }
+                };
+                Ok(json!({
+                    "device": g.device,
+                    "at": seconds(g.at),
+                    "mode": g.mode,
+                    "status": g.status,
+                    "fix": fix_words(g.mode, g.status),
+                    "used": total(|c| c.used, g.satellites_used),
+                    "seen": total(|c| c.seen, g.satellites_seen),
+                    "pdop": g.pdop,
+                    "tdop": g.tdop,
+                    "snr_used_mean": snr_now,
+                    "constellations": mine,
+                    "series": {
+                        "used": means(&grid, sky.iter().map(|p| (at(p), Some(p.used as f64)))),
+                        "seen": means(&grid, sky.iter().map(|p| (at(p), Some(p.seen as f64)))),
+                        "snr": means(&grid, sky.iter().map(|p| (at(p), p.snr_used_mean))),
+                    },
+                }))
+            })
+            .collect::<Result<_>>()?;
+        Ok(json!({
+            "from": from,
+            "to": to,
+            "width": grid.width,
+            "t": grid.starts(),
+            "receivers": receivers,
+        }))
+    })
+}
+
+/// `/api/clients?from=&to=`.
+pub(crate) fn clients(path: &Path, query: &str) -> Result<Value> {
+    let (from, to) = range(query)?;
+    api::read_database(path, |reader| {
+        let counts = thinned(&reader.client_counts(from, to)?);
+        let latest = reader.latest_client_counts()?.map(|c| {
+            json!({
+                "at": seconds(c.at),
+                "clients": c.clients,
+                "ipv4": c.ipv4,
+                "ipv6": c.ipv6,
+                "active": c.active,
+                "window": c.window,
+            })
+        });
+        let top: Vec<Value> = reader
+            .top_clients()?
+            .into_iter()
+            .map(|c| {
+                json!({
+                    "address": c.address,
+                    "ntp_hits": c.ntp_hits,
+                    "ntp_drops": c.ntp_drops,
+                    "interval": c.interval,
+                    "last_ago": c.last_ago,
+                    "at": seconds(c.at),
+                })
+            })
+            .collect();
+        Ok(json!({
+            "from": from,
+            "to": to,
+            "t": counts.iter().map(|c| seconds(c.at)).collect::<Vec<_>>(),
+            "clients": counts.iter().map(|c| c.clients).collect::<Vec<_>>(),
+            "active": counts.iter().map(|c| c.active).collect::<Vec<_>>(),
+            "ipv4": counts.iter().map(|c| c.ipv4).collect::<Vec<_>>(),
+            "ipv6": counts.iter().map(|c| c.ipv6).collect::<Vec<_>>(),
+            "latest": latest,
+            "top": top,
+        }))
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn row(second: i64, rx: i64, temperature: f64) -> HostHealthRow {
+        HostHealthRow {
+            at: second * 1_000_000_000,
+            cpu_temperature: Some(temperature),
+            load: [0.5, 0.4, 0.3],
+            memory_total: Some(1000),
+            memory_available: Some(250),
+            rx_bytes: rx,
+            tx_bytes: rx / 2,
+        }
+    }
+
+    #[test]
+    fn gauges_by_mean_and_traffic_by_rate() {
+        let grid = Grid::new(0.0, 3600.0);
+        let rows = [row(0, 0, 50.0), row(30, 6000, 52.0), row(60, 12_000, 54.0)];
+        let temperatures = means(
+            &grid,
+            rows.iter().map(|r| (seconds(r.at), r.cpu_temperature)),
+        );
+        // 0 and 30 s in the first minute's bucket, 60 s in the second.
+        assert_eq!(temperatures[0], json!(51.0));
+        assert_eq!(temperatures[1], json!(54.0));
+        let (rx, tx) = traffic(&grid, &rows);
+        assert_eq!(rx[0], json!(200.0));
+        assert_eq!(tx[0], json!(100.0));
+        // A reboot, the counters back to near 0: not traffic.
+        let (rx, _) = traffic(&grid, &[row(0, 9000, 50.0), row(60, 10, 50.0)]);
+        assert!(rx[0].is_null());
+    }
+
+    #[test]
+    fn thins_to_at_most_the_points_sent_keeping_the_newest() {
+        let rows: Vec<usize> = (0..5000).collect();
+        let kept = thinned(&rows);
+        assert!(kept.len() <= MOST_POINTS);
+        assert_eq!(kept.last(), Some(&4999));
+    }
+}

@@ -103,6 +103,44 @@ timestamps chronyd counts, one as each response is made
 (`CLG_UpdateNtpStats`, clientlog.c); chrony before 4.4 does not count
 them, and the page shows received and dropped alone.
 
+## Clients
+
+Every `CHRONYMOND_CLIENTS_INTERVAL` seconds, 300 by default, chronymond
+reads chronyd's client log (`clients`, read-only: its counters are
+never reset) and records how many NTP clients it holds, over IPv4 and
+IPv6, how many asked within the interval, and the 25 busiest.  The log
+holds as many clients as `clientloglimit` allows, the oldest dropped,
+so on a busy server it is the recent clients, not all of them.  The
+Traffic page shows them.  Over UDP chronyd refuses `clients`, and
+nothing is counted.
+
+## Health
+
+The Health page shows the host and its receivers:
+
+- **GPS**, from gpsd (`CHRONYMOND_GPSD`): each receiver's fix (a
+  timing receiver's surveyed-in position is a time fix), its
+  satellites used and seen, by constellation (gpsd's `gnssid`, or for
+  an NMEA receiver without one, its PRN ranges), and their mean
+  signal-to-noise ratio in dB-Hz, a row a minute.
+- **The NTP Pool's score**, with `CHRONYMOND_POOL_ADDRESS` set to the
+  address the pool knows this server by: fetched from
+  `www.ntppool.org/scores/ADDRESS/json` every 15 minutes, on a thread
+  of its own so a slow site never holds up a poll.
+- **The host**: its CPU's temperature (thermal zone 0), load, memory
+  used, and bytes received and sent on every interface but loopback,
+  read from /sys and /proc once a minute.
+
+## Prometheus and health checks
+
+`/metrics` serves the latest of everything recorded in Prometheus's
+text format: chronyd's tracking and each source, the server counters,
+clients, receivers, the host and the pool score.  A source's selection
+state is on `chrony_source_info` alone, so a change of state starts no
+new series.  `/healthz` answers 200 while chronymond polls, chronyd is
+up and synchronized and not on backups, and 503 otherwise, with each
+check in its JSON: for Uptime Kuma and the like.
+
 ## Serving the network
 
 Set `CHRONYMON_WEB_LISTEN=0.0.0.0:8323` in `/etc/default/chronymon-web`

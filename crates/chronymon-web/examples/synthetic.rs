@@ -60,8 +60,13 @@ use chronymon_log::schema::Tempcomp;
 use chronymon_log::schema::Trouble;
 use chronymon_log::writer::Batch;
 use chronymon_log::writer::ChronydState;
+use chronymon_log::writer::ClientCounts;
 use chronymon_log::writer::Gnss;
+use chronymon_log::writer::GnssConstellation;
+use chronymon_log::writer::HostHealth;
 use chronymon_log::writer::Log;
+use chronymon_log::writer::PoolScore;
+use chronymon_log::writer::TopClient;
 use jiff::Timestamp;
 
 /// How the readings end: the kind of host, at the end of them.
@@ -106,6 +111,12 @@ const SERVED_MEAN: f64 = 24.0;
 const SERVED_SWING: f64 = 14.0;
 const SERVED_NOISE: f64 = 2.5;
 const SERVED_DROPPED: f64 = 0.004;
+/// The host's health a row this often, its clients counted this often,
+/// and the pool's score this often, falling for a while near the end.
+const HEALTH_EVERY: i64 = 64;
+const CLIENTS_EVERY: i64 = 320;
+const POOL_EVERY: i64 = 960;
+const POOL_ADDRESS: &str = "2001:db8::123";
 /// Seconds between clock updates, and between each server's samples.
 const UPDATE_EVERY: i64 = 16;
 const POLL_EVERY: i64 = 64;
@@ -510,6 +521,8 @@ fn main() -> Result<(), Box<dyn Error>> {
             ..ServerStats::default()
         };
         let mut served_at = start;
+        // Bytes received and sent since boot, as the host counts them.
+        let (mut rx_bytes, mut tx_bytes) = (0_u64, 0_u64);
         for second in (start..=end).step_by(UPDATE_EVERY as usize) {
             let when = at(second).expect("in range");
             if (outage..outage + OUTAGE_FOR).contains(&second) {
@@ -567,6 +580,93 @@ fn main() -> Result<(), Box<dyn Error>> {
                 if recording {
                     batch.server_stats(at(second).expect("in range"), &served)?;
                 }
+            }
+            if recording && (second - start) % HEALTH_EVERY == 0 {
+                let phase = (second as f64 % DAY) / DAY * TAU;
+                let busy = (SERVED_MEAN + SERVED_SWING * (phase - 1.2).sin()) / SERVED_MEAN;
+                rx_bytes += (HEALTH_EVERY as f64 * 9_000.0 * busy) as u64;
+                tx_bytes += (HEALTH_EVERY as f64 * 9_500.0 * busy) as u64;
+                batch.host_health(
+                    at(second).expect("in range"),
+                    &HostHealth {
+                        cpu_temperature: Some(46.0 + 5.0 * phase.sin() + noise.normal(0.4)),
+                        load: [
+                            (0.15 * busy + noise.normal(0.03)).max(0.0),
+                            0.14 * busy,
+                            0.12 * busy,
+                        ],
+                        memory_total: Some(4_096 * 1_048_576),
+                        memory_available: Some((3_300.0 + noise.normal(20.0)) as u64 * 1_048_576),
+                        rx_bytes,
+                        tx_bytes,
+                    },
+                )?;
+            }
+            if recording && (second - start) % HEALTH_EVERY == 0 {
+                let phase = (second as f64 % DAY) / DAY * TAU;
+                let wobble = |n: f64| (phase * n).sin();
+                let mut constellation = |name: &str, seen: f64, used: f64, snr: f64| GnssConstellation {
+                    name: name.to_owned(),
+                    seen: seen.round() as u64,
+                    used: used.round() as u64,
+                    snr_mean: Some(snr - 4.0 + noise.normal(0.6)),
+                    snr_used_mean: (used >= 0.5).then(|| snr + noise.normal(0.6)),
+                };
+                let sky = [
+                    constellation("GPS", 11.0 + 2.0 * wobble(3.0), 9.0 + 2.0 * wobble(3.0), 41.0),
+                    constellation("SBAS", 3.0, 0.0, 37.0),
+                    constellation("Galileo", 8.0 + 2.0 * wobble(5.0), 7.0 + 2.0 * wobble(5.0), 39.5),
+                    constellation("BeiDou", 6.0 + wobble(2.0), 4.0 + wobble(2.0), 36.0),
+                    constellation("GLONASS", 7.0 + 1.5 * wobble(4.0), 5.0 + 1.5 * wobble(4.0), 35.0),
+                ];
+                batch.gnss_constellations(at(second).expect("in range"), GNSS_DEVICE, &sky)?;
+            }
+            if recording && (second - start) % CLIENTS_EVERY == 0 {
+                let phase = (second as f64 % DAY) / DAY * TAU;
+                let active = (900.0 + 500.0 * (phase - 1.2).sin() + noise.normal(30.0)) as u64;
+                let top: Vec<TopClient> = (0..12u64)
+                    .map(|n| TopClient {
+                        address: if n % 3 == 2 {
+                            format!("2001:db8:{:x}::{:x}", 40 + n, n + 1)
+                        } else {
+                            format!("198.51.100.{}", 10 + n * 7)
+                        },
+                        ntp_hits: 48_000 / (n + 1) + n * 13,
+                        ntp_drops: if n == 0 { 212 } else { 0 },
+                        interval: Some(if n < 2 { 4 } else { 6 }),
+                        last_ago: Some(n * 3 + 1),
+                    })
+                    .collect();
+                batch.clients(
+                    at(second).expect("in range"),
+                    &ClientCounts {
+                        clients: 4_100,
+                        ipv4: 2_870,
+                        ipv6: 1_230,
+                        active,
+                        window: CLIENTS_EVERY as u64,
+                    },
+                    &top,
+                )?;
+            }
+            if (second - start) % POOL_EVERY == 0 {
+                let fraction = (second - start) as f64 / span as f64;
+                let score = if (0.55..0.62).contains(&fraction) {
+                    20.0 - 60.0 * (fraction - 0.55) / 0.07
+                } else if (0.62..0.75).contains(&fraction) {
+                    (-40.0 + 60.0 * (fraction - 0.62) / 0.13).min(20.0)
+                } else {
+                    20.0 - noise.normal(0.05).abs()
+                };
+                batch.pool_scores(
+                    POOL_ADDRESS,
+                    &[PoolScore {
+                        at: at(second).expect("in range"),
+                        score,
+                        step: 1.0,
+                        offset: None,
+                    }],
+                )?;
             }
             let updated =
                 !(slow..fast).contains(&second) || (second - slow) % SLOW_UPDATE_EVERY == 0;

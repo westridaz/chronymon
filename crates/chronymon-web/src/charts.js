@@ -1430,3 +1430,43 @@ function scatter(host, pairs, x, y, width, fits) {
     return [curve, curve];
   })], host);
 }
+
+// ---------------------------------------------------------------- range
+//
+// A plain time chart over a read's range, for the pages that chart
+// their own series rather than a table's columns: Traffic and Health.
+//   title, series, data, height   uPlot's
+//   bounds                        the read's `{ from, to }`, the x range
+//   format                        a y value as the axis shows it
+//   zero                          whether the y axis starts at 0 (the
+//                                 default), else fits the data
+
+// A bucket's width in words: 10 min, 1 h, 1 d.
+const bucketWords = (w) => (w < 3600 ? `${w / 60} min` : w < 86400 ? `${w / 3600} h` : `${w / 86400} d`);
+
+function rangeChart(host, spec) {
+  const zero = spec.zero ?? true;
+  return ranged(new uPlot({
+    width: host.clientWidth || 800,
+    height: spec.height,
+    title: spec.title,
+    series: [{}, ...spec.series],
+    axes: [
+      { ...AXIS },
+      { ...AXIS, size: 96, values: (u, ticks) => ticks.map(spec.format) },
+    ],
+    scales: {
+      x: { time: true, range: () => [spec.bounds.from, spec.bounds.to] },
+      y: {
+        range: (u, min, max) => {
+          if (zero) return [0, max > 0 ? max * 1.1 : 1];
+          const pad = (max - min) * 0.1 || 1;
+          return [min - pad, max + pad];
+        },
+      },
+    },
+    legend: { show: true, live: true },
+    cursor: { drag: { x: true, y: false } },
+    hooks: { ...TIME_HOOKS },
+  }, spec.data, host));
+}

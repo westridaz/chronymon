@@ -12,6 +12,8 @@ use crate::error::DecodeError;
 use crate::error::Status;
 use crate::report::Activity;
 use crate::report::Address;
+use crate::report::ClientAccess;
+use crate::report::ClientAccesses;
 use crate::report::Leap;
 use crate::report::NtpData;
 use crate::report::ReferenceId;
@@ -48,6 +50,7 @@ mod command {
     pub(super) const SOURCESTATS: u16 = 34;
     pub(super) const ACTIVITY: u16 = 44;
     pub(super) const SERVER_STATS: u16 = 54;
+    pub(super) const CLIENT_ACCESSES_BY_INDEX3: u16 = 68;
     pub(super) const NTP_DATA: u16 = 57;
     pub(super) const NTP_SOURCE_NAME: u16 = 65;
     pub(super) const SELECT_DATA: u16 = 69;
@@ -72,6 +75,8 @@ mod reply {
     /// chrony 4.4 on: seventeen 64-bit counters, the timestamps' added,
     /// and four reserved.
     pub(super) const SERVER_STATS4: (u16, usize) = (25, 168);
+    /// Three counts and `MAX_CLIENT_ACCESSES` (8) clients of 60 bytes.
+    pub(super) const CLIENT_ACCESSES_BY_INDEX3: (u16, usize) = (21, 12 + 8 * 60);
 }
 
 /// `STT_SUCCESS` and the failures worth naming.
@@ -93,6 +98,15 @@ const OPTION_NOSELECT: u16 = 0x1;
 const OPTION_PREFER: u16 = 0x2;
 const OPTION_TRUST: u16 = 0x4;
 const OPTION_REQUIRE: u16 = 0x8;
+
+/// `MAX_CLIENT_ACCESSES`: clients a reply holds at most.
+const MAX_CLIENT_ACCESSES: u32 = 8;
+
+/// An interval chronyd does not know, `INT8_MAX` (clientlog.c).
+const NO_INTERVAL: i8 = i8::MAX;
+
+/// A last request's age when there was none, `(uint32_t)-1`.
+const NEVER: u32 = u32::MAX;
 
 /// `since_sample` of a source with no sample yet.
 const NO_SAMPLE: u32 = u32::MAX;
@@ -122,6 +136,9 @@ pub(crate) enum Request {
     SelectData(u32),
     /// `serverstats`.
     ServerStats,
+    /// `clients`, a page of chronyd's client log from an index,
+    /// without resetting its counters.
+    ClientAccesses(u32),
 }
 
 impl Request {
@@ -136,6 +153,7 @@ impl Request {
             Self::SourceName(_) => command::NTP_SOURCE_NAME,
             Self::SelectData(_) => command::SELECT_DATA,
             Self::ServerStats => command::SERVER_STATS,
+            Self::ClientAccesses(_) => command::CLIENT_ACCESSES_BY_INDEX3,
         }
     }
 
@@ -146,6 +164,13 @@ impl Request {
                 index.to_be_bytes().to_vec()
             }
             Self::NtpData(address) | Self::SourceName(address) => address_bytes(address).to_vec(),
+            // First index, clients wanted, minimum hits, and no reset:
+            // a reset would zero chronyd's counters, which this client
+            // never changes.
+            Self::ClientAccesses(first) => [first, MAX_CLIENT_ACCESSES, 0, 0]
+                .iter()
+                .flat_map(|word| word.to_be_bytes())
+                .collect(),
         }
     }
 
@@ -163,6 +188,7 @@ impl Request {
             Self::SourceName(_) => reply::NTP_SOURCE_NAME.1,
             Self::SelectData(_) => reply::SELECT_DATA.1,
             Self::ServerStats => reply::SERVER_STATS3.1.max(reply::SERVER_STATS4.1),
+            Self::ClientAccesses(_) => reply::CLIENT_ACCESSES_BY_INDEX3.1,
         }
     }
 
@@ -613,6 +639,45 @@ impl Decode for ServerStats {
     }
 }
 
+impl Decode for ClientAccesses {
+    fn decode(command: u16, reply: u16, data: &[u8]) -> Result<Self, DecodeError> {
+        let mut r = expect(command, reply, data, reply::CLIENT_ACCESSES_BY_INDEX3)?;
+        let indices = r.u32()?;
+        let next_index = r.u32()?;
+        let count = r.u32()?.min(MAX_CLIENT_ACCESSES);
+        let mut clients = Vec::new();
+        for _ in 0..count {
+            let address = r.address()?;
+            let ntp_hits = r.u32()?;
+            let nts_ke_hits = r.u32()?;
+            let command_hits = r.u32()?;
+            let ntp_drops = r.u32()?;
+            // NTS-KE and command drops.
+            r.skip(8)?;
+            let ntp_interval = r.i8()?;
+            // NTS-KE, command and timeout intervals.
+            r.skip(3)?;
+            let last_ntp_ago = r.u32()?;
+            // NTS-KE's and command's.
+            r.skip(8)?;
+            clients.push(ClientAccess {
+                address,
+                ntp_hits,
+                ntp_drops,
+                ntp_interval: (ntp_interval != NO_INTERVAL).then_some(ntp_interval),
+                last_ntp_ago: (last_ntp_ago != NEVER).then_some(last_ntp_ago),
+                nts_ke_hits,
+                command_hits,
+            });
+        }
+        Ok(Self {
+            indices,
+            next_index,
+            clients,
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -655,6 +720,49 @@ mod tests {
         }
         let parsed = ReplyHeader::parse(&header).expect("a header");
         assert_eq!((parsed.command, parsed.sequence), (command::TRACKING, 7));
+    }
+
+    #[test]
+    fn client_accesses_decode_and_never_reset() {
+        let request = Request::ClientAccesses(16).encode(1, 0);
+        let data = &request[REQUEST_HEADER_LENGTH..REQUEST_HEADER_LENGTH + 16];
+        assert_eq!(data, &[0, 0, 0, 16, 0, 0, 0, 8, 0, 0, 0, 0, 0, 0, 0, 0]);
+        assert_eq!(
+            request.len(),
+            REPLY_HEADER_LENGTH + reply::CLIENT_ACCESSES_BY_INDEX3.1
+        );
+        let mut bytes = Vec::new();
+        for word in [40u32, 18, 1] {
+            bytes.extend_from_slice(&word.to_be_bytes());
+        }
+        bytes.extend_from_slice(&address_bytes(IpAddr::from([192, 0, 2, 7])));
+        for word in [1234u32, 0, 5, 3, 0, 0] {
+            bytes.extend_from_slice(&word.to_be_bytes());
+        }
+        bytes.extend_from_slice(&[6, 127, 127, 127]);
+        for word in [12u32, u32::MAX, 40] {
+            bytes.extend_from_slice(&word.to_be_bytes());
+        }
+        bytes.resize(reply::CLIENT_ACCESSES_BY_INDEX3.1, 0);
+        let page = ClientAccesses::decode(
+            command::CLIENT_ACCESSES_BY_INDEX3,
+            reply::CLIENT_ACCESSES_BY_INDEX3.0,
+            &bytes,
+        )
+        .expect("a page");
+        assert_eq!((page.indices, page.next_index), (40, 18));
+        assert_eq!(
+            page.clients,
+            vec![ClientAccess {
+                address: Address::Ip(IpAddr::from([192, 0, 2, 7])),
+                ntp_hits: 1234,
+                ntp_drops: 3,
+                ntp_interval: Some(6),
+                last_ntp_ago: Some(12),
+                nts_ke_hits: 0,
+                command_hits: 5,
+            }]
+        );
     }
 
     #[test]

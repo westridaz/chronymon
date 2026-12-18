@@ -20,6 +20,8 @@ use serde_json::Value;
 use serde_json::json;
 
 mod api;
+mod health;
+mod metrics;
 mod tempcomp;
 mod traffic;
 
@@ -40,6 +42,7 @@ const JOURNAL: &str = include_str!("journal.html");
 /// Percentiles and histograms over a range.
 const DISTRIBUTION: &str = include_str!("distribution.html");
 const TRAFFIC: &str = include_str!("traffic.html");
+const HEALTH: &str = include_str!("health.html");
 /// One screen for an unattended display: the clock's state in large
 /// type and its history, with nothing to click; or other pages in turn.
 const KIOSK: &str = include_str!("kiosk.html");
@@ -81,6 +84,8 @@ const HTML: &str = "text/html; charset=utf-8";
 const CSS: &str = "text/css; charset=utf-8";
 const JAVASCRIPT: &str = "text/javascript; charset=utf-8";
 const JSON: &str = "application/json; charset=utf-8";
+const PROMETHEUS: &str = "text/plain; version=0.0.4; charset=utf-8";
+const UNAVAILABLE: &str = "503 Service Unavailable";
 
 /// Options, each also settable in the environment, which is how
 /// `/etc/default/chronymon-web` sets them.
@@ -180,6 +185,7 @@ fn main() -> Result<()> {
             "/journal" => Response::ok(HTML, JOURNAL.to_owned()),
             "/distribution" => Response::ok(HTML, DISTRIBUTION.to_owned()),
             "/traffic" => Response::ok(HTML, TRAFFIC.to_owned()),
+            "/health" => Response::ok(HTML, HEALTH.to_owned()),
             "/kiosk" => Response::ok(HTML, KIOSK_SERVED.clone()),
             "/style.css" => Response::ok(CSS, STYLE.to_owned()),
             "/common.js" => Response::ok(JAVASCRIPT, COMMON.to_owned()),
@@ -195,6 +201,25 @@ fn main() -> Result<()> {
             "/api/keys" => json(api::keys(database, query)),
             "/api/distribution" => json(api::distribution(database, query)),
             "/api/traffic" => json(traffic::traffic(database, query)),
+            "/api/health" => json(health::health(database, query)),
+            "/api/clients" => json(health::clients(database, query)),
+            "/api/gnss" => json(health::gnss(database, query)),
+            "/metrics" => match metrics::metrics(database) {
+                Ok(text) => Response::ok(PROMETHEUS, text),
+                Err(e) => Response {
+                    status: UNAVAILABLE,
+                    kind: "text/plain; charset=utf-8",
+                    body: format!("{e:#}\n"),
+                },
+            },
+            "/healthz" => {
+                let (ok, body) = metrics::healthz(database);
+                Response {
+                    status: if ok { "200 OK" } else { UNAVAILABLE },
+                    kind: JSON,
+                    body: body.to_string(),
+                }
+            }
             _ => Response::not_found(),
         }
     })?;

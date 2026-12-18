@@ -16,6 +16,7 @@
   <a href="/">Live</a>
   <a href="/sources">Sources</a>
   <a href="/traffic" aria-current="page">Traffic</a>
+  <a href="/health">Health</a>
   <a href="/refclocks">Refclocks</a>
   <a href="/temperature">Temperature</a>
   <a href="/journal">Journal</a>
@@ -38,6 +39,13 @@
 <div class="panel">
   <div id="upstream-chart"></div>
   <div id="upstream-table" style="overflow-x: auto"></div>
+</div>
+
+<div class="panel">
+  <h2>Clients</h2>
+  <div class="readings" id="client-tiles"></div>
+  <div id="clients-chart"></div>
+  <div id="top-clients" style="overflow-x: auto"></div>
 </div>
 
 <div class="panel">
@@ -105,6 +113,33 @@ function startTiles(l) {
   ].map(statTile).join("");
 }
 
+// A client's interval between requests, log2 seconds, in words.
+const pollWords = (log2) => (log2 == null ? "--" : age(2 ** log2));
+
+function clientTiles(c) {
+  const l = c.latest;
+  if (!l) return `<span class="muted">not counted yet: chronymond counts chronyd's client log every few minutes</span>`;
+  const share6 = l.clients ? ` (${Math.round((100 * l.ipv6) / l.clients)}%)` : "";
+  return [
+    { k: `active, last ${age(l.window)}`, v: whole(l.active) },
+    { k: "in chronyd's client log", v: whole(l.clients) },
+    { k: "IPv4", v: whole(l.ipv4) },
+    { k: `IPv6${share6}`, v: whole(l.ipv6) },
+    { k: "as of", v: new Date(l.at * 1000).toLocaleTimeString(), hint: local(l.at) },
+  ].map(statTile).join("");
+}
+
+function topClients(c) {
+  if (!c.top.length) return "";
+  const rows = c.top
+    .map((t) =>
+      `<tr><td>${esc(t.address)}</td><td>${whole(t.ntp_hits)}</td><td>${whole(t.ntp_drops)}</td>` +
+      `<td>${esc(pollWords(t.interval))}</td><td>${t.last_ago == null ? "--" : esc(age(t.last_ago)) + " ago"}</td></tr>`)
+    .join("");
+  return `<h2 style="margin-top: 14px">Busiest clients</h2><table class="numbers"><thead><tr><th>Client</th>` +
+    `<th>Requests</th><th>Dropped</th><th>Every</th><th>Last</th></tr></thead><tbody>${rows}</tbody></table>`;
+}
+
 function upstreamTable(d) {
   if (!d.upstream.length) return `<p class="muted">no requests to NTP sources in this range</p>`;
   const hours = (d.to - d.from) / 3600;
@@ -116,30 +151,6 @@ function upstreamTable(d) {
   return `<table class="numbers"><thead><tr><th>Source</th><th>Requests sent</th><th>Per hour</th></tr></thead>` +
     `<tbody>${rows}</tbody></table>`;
 }
-
-function timeChart(host, title, series, data, height, d, unit) {
-  const width = host.clientWidth || 800;
-  return ranged(new uPlot({
-    width,
-    height,
-    title,
-    series: [{}, ...series],
-    axes: [
-      { ...AXIS },
-      { ...AXIS, size: 64, values: (u, ticks) => ticks.map((v) => perSecond(v) + unit) },
-    ],
-    scales: {
-      x: { time: true, range: () => [d.from, d.to] },
-      y: { range: (u, min, max) => [0, max > 0 ? max * 1.1 : 1] },
-    },
-    legend: { show: true, live: true },
-    cursor: { drag: { x: true, y: false } },
-    hooks: { ...TIME_HOOKS },
-  }, data, host));
-}
-
-// A bucket's width in words: 10 min, 1 h, 1 d.
-const bucketWords = (w) => (w < 3600 ? `${w / 60} min` : w < 86400 ? `${w / 3600} h` : `${w / 86400} d`);
 
 // The sources' per-hour rates added up, bucket by bucket: null where
 // none was known.
@@ -156,12 +167,18 @@ const middles = (d) => d.t.map((t) => t + d.width / 2);
 async function load(signal) {
   const q = new URLSearchParams();
   setBounds(q, rangeBounds());
-  const d = await ask("/api/traffic?" + q, signal, HISTORY_TIMEOUT);
+  const [d, c] = await Promise.all([
+    ask("/api/traffic?" + q, signal, HISTORY_TIMEOUT),
+    ask("/api/clients?" + q, signal, HISTORY_TIMEOUT),
+  ]);
   for (const c of charts) c.destroy();
   charts = [];
   $("range-tiles").innerHTML = rangeTiles(d);
   $("start-tiles").innerHTML = startTiles(d.latest);
   $("upstream-table").innerHTML = upstreamTable(d);
+  $("client-tiles").innerHTML = clientTiles(c);
+  $("top-clients").innerHTML = topClients(c);
+  $("clients-chart").innerHTML = "";
 
   const served = $("served-chart");
   const upstream = $("upstream-chart");
@@ -180,19 +197,42 @@ async function load(signal) {
   }
   servedSeries.push({ label: "dropped", stroke: DROPPED, width: 2, value: (u, v) => perSecond(v) });
   servedData.push(d.dropped);
-  charts.push(timeChart(served, `NTP requests per second, ${bucket} buckets`, servedSeries, servedData, SERVED_HEIGHT, d, ""));
+  charts.push(rangeChart(served, {
+    title: `NTP requests per second, ${bucket} buckets`,
+    series: servedSeries,
+    data: servedData,
+    height: SERVED_HEIGHT,
+    bounds: d,
+    format: perSecond,
+  }));
 
   if (d.upstream.length) {
-    charts.push(timeChart(
-      upstream,
-      `Requests to all ${d.upstream.length} sources per hour, ${bucket} buckets`,
-      [{ label: "requests to sources", stroke: TRACE, width: 2, value: (u, v) => perSecond(v) }],
-      [x, totalPerHour(d.upstream, x.length)],
-      UPSTREAM_HEIGHT,
-      d,
-      "",
-    ));
+    charts.push(rangeChart(upstream, {
+      title: `Requests to all ${d.upstream.length} sources per hour, ${bucket} buckets`,
+      series: [{ label: "requests to sources", stroke: TRACE, width: 2, value: (u, v) => perSecond(v) }],
+      data: [x, totalPerHour(d.upstream, x.length)],
+      height: UPSTREAM_HEIGHT,
+      bounds: d,
+      format: perSecond,
+    }));
   }
+  const chart = clientsChart(c);
+  if (chart) charts.push(chart);
+}
+
+function clientsChart(c) {
+  if (!haveUplot || c.t.length < 2) return null;
+  return rangeChart($("clients-chart"), {
+    title: "Clients active, and in chronyd's client log",
+    series: [
+      { label: "active", stroke: TRACE, width: 2, value: (u, v) => whole(v) },
+      { label: "in the log", stroke: MATE, width: 2, value: (u, v) => whole(v) },
+    ],
+    data: [c.t, c.active, c.clients],
+    height: UPSTREAM_HEIGHT,
+    bounds: c,
+    format: whole,
+  });
 }
 
 rangeControl($("ranges"), soon);

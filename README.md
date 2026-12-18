@@ -12,6 +12,8 @@ them in a browser.
 | ![Temperature: the clock's frequency against the temperature, with linear and quadratic fits](docs/images/web-temperature.png) | ![Fit tempcomp: linear and quadratic tempcomp lines for chrony.conf](docs/images/web-temperature-fit.png) |
 | **Distribution** | **Traffic** |
 | ![Distribution: a histogram and percentiles of the offset](docs/images/web-distribution.png) | ![Traffic: NTP requests received, responses sent and dropped, and requests to sources](docs/images/web-traffic.png) |
+| **Health** | |
+| ![Health: GPS fix, satellites and signal by constellation, the NTP Pool score, and the host](docs/images/web-health.png) | |
 
 ![Kiosk: the clock's state and the time in large type, sources, events and a day of charts](docs/images/web-kiosk.png)
 
@@ -63,7 +65,13 @@ To build the package yourself, with
 
    then `sudo systemctl restart chronymond`.
 
-The charts are at `http://localhost:8323/`.
+3. For an NTP Pool server, set `CHRONYMOND_POOL_ADDRESS` to the
+   address the pool knows it by, to chart its pool score
+   ([Health](docs/how-it-works.md#health)).
+
+The charts are at `http://localhost:8323/`; Prometheus metrics at
+`/metrics`, and a health check at `/healthz`
+([Prometheus](docs/how-it-works.md#prometheus-and-health-checks)).
 
 ## How it works
 

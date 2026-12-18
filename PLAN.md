@@ -42,6 +42,7 @@ access, no start.
    | `selectdata` | it changes |
    | `sourcename` | once per new source |
    | `serverstats` | its NTP counters change and a minute has passed since the last row, or they go back (chronyd restarted); not for control requests alone, which our own polls change every time.  `server_stats`, from schema 11.  The Traffic page takes rates from the differences between rows, and requests to sources from `ntpdata`'s `total_transmitted`, already recorded |
+   | `clients` | every `CHRONYMOND_CLIENTS_INTERVAL`, 300 s: counts, `client_counts`, and the 25 busiest, `client_top`, replaced; never with reset.  From schema 12 |
 
    The strip reads `tracking_report`, not the latest reference time:
    chronyd reports 0 while unsynchronized (`REF_GetReferenceParams`,

@@ -102,6 +102,7 @@ fn decode<T: Decode>(fixture: &Fixture, (sent, received): &(Vec<u8>, Vec<u8>), o
             }
             Request::SourceData(_) | Request::SourceStats(_) | Request::SelectData(_) => 4,
             Request::NtpData(_) | Request::SourceName(_) => 20,
+            Request::ClientAccesses(_) => 16,
         };
     assert_eq!(
         &encoded[..REQUEST_COMMAND_END],

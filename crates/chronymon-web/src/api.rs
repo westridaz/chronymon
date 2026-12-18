@@ -343,7 +343,7 @@ fn selected_unreachable(sources: &[Source]) -> bool {
 /// than a clock of its own: alone, it does not make NTP a backup.  But
 /// selected, it is the host's clock all the same: gpsd's PPS over SHM,
 /// a kernel PPS locked to it beside it as `noselect`.
-fn on_backups(sources: &[Source], paired: &[String]) -> bool {
+pub(crate) fn on_backups(sources: &[Source], paired: &[String]) -> bool {
     let refclocks = || {
         sources
             .iter()
@@ -487,7 +487,7 @@ const STALE_POLLS: f64 = 2.0;
 /// stale, for a daemon polling every `poll_interval` seconds and
 /// committing every `commit_interval`: the polls between commits are
 /// seen only at the next.
-fn stale_after(poll_interval: Option<f64>, commit_interval: Option<f64>) -> f64 {
+pub(crate) fn stale_after(poll_interval: Option<f64>, commit_interval: Option<f64>) -> f64 {
     let poll = poll_interval.unwrap_or(0.0);
     let unseen = commit_interval.map_or(0.0, |commit| (commit - poll).max(0.0));
     STALE_AFTER.max(STALE_POLLS * poll) + unseen

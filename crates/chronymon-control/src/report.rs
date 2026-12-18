@@ -384,3 +384,36 @@ pub struct ServerTimestamps {
     pub hardware_receive: u64,
     pub hardware_transmit: u64,
 }
+
+/// One client in chronyd's client log, as `clients` reports it
+/// (`RPY_ClientAccesses_Client`, candm.h, 4.3 to 4.9).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ClientAccess {
+    /// Its address.
+    pub address: Address,
+    /// NTP requests received from it.
+    pub ntp_hits: u32,
+    /// NTP requests from it dropped by rate limiting.
+    pub ntp_drops: u32,
+    /// The average interval between its NTP requests, log2 seconds;
+    /// `None` when chronyd cannot say.
+    pub ntp_interval: Option<i8>,
+    /// Seconds since its last NTP request; `None` when it sent none.
+    pub last_ntp_ago: Option<u32>,
+    /// NTS-KE connections from it.
+    pub nts_ke_hits: u32,
+    /// Control requests from it.
+    pub command_hits: u32,
+}
+
+/// One page of chronyd's client log: clients from an index on, at most
+/// eight, and where the next page starts.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ClientAccesses {
+    /// How many indices chronyd's client log has, used or not.
+    pub indices: u32,
+    /// The index after the last one this page covers.
+    pub next_index: u32,
+    /// The clients found.
+    pub clients: Vec<ClientAccess>,
+}

@@ -40,9 +40,20 @@
 #CHRONYMOND_PPS=/dev/ptp2
 
 # gpsd's address, host[:port], port 2947 by default, to record its
-# receivers' fix, satellites and dilutions of precision.  gpsd must run
+# receivers' fix, satellites and dilutions of precision, and their
+# satellites and signal by constellation, on the Health page.  gpsd must run
 # with -n, as it does for chronyd.  None by default.
 #CHRONYMOND_GPSD=localhost
+
+# Seconds between counts of chronyd's client log (`clients`): its NTP
+# clients, by IP version, those active within as long, and the
+# busiest, on the Traffic page.  0 counts none.
+#CHRONYMOND_CLIENTS_INTERVAL=300
+
+# The address the NTP Pool knows this server by, IPv4 or IPv6, to
+# record its pool score from www.ntppool.org every 15 minutes, on the
+# Health page.  None by default, and nothing is fetched.
+#CHRONYMOND_POOL_ADDRESS=2001:db8::123
 
 # chronyd's PID file, which tells a restart from a crash.
 #CHRONYMOND_PID_FILE=/run/chrony/chronyd.pid

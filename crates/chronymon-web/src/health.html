@@ -1,0 +1,213 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>chronymon: health</title>
+
+<link rel="stylesheet"
+      href="https://cdn.jsdelivr.net/npm/uplot@1.6.32/dist/uPlot.min.css"
+      integrity="sha384-IfV0B7MIOYuO95kO9G5ySKPz/85zqFNOAs8iy4tkK5zd9izhJAB8b7lHrwYqqmYE"
+      crossorigin="anonymous">
+
+<link rel="stylesheet" href="/style.css">
+
+<div class="panel" id="status"><span class="muted">connecting...</span></div>
+
+<nav class="panel nav">
+  <a href="/">Live</a>
+  <a href="/sources">Sources</a>
+  <a href="/traffic">Traffic</a>
+  <a href="/health" aria-current="page">Health</a>
+  <a href="/refclocks">Refclocks</a>
+  <a href="/temperature">Temperature</a>
+  <a href="/journal">Journal</a>
+  <a href="/distribution">Distribution</a>
+</nav>
+
+<div class="panel">
+  <div class="controls">
+    <h2>Now</h2>
+    <span class="grow"></span>
+    <span id="ranges"></span>
+  </div>
+  <div class="readings" id="tiles"></div>
+</div>
+
+<div class="panel" id="gps-panel">
+  <h2>GPS</h2>
+  <div id="gps"></div>
+</div>
+
+<div class="panel" id="pool-panel">
+  <div id="pool-chart"></div>
+  <p class="muted" id="pool-note"></p>
+</div>
+
+<div class="panel">
+  <div id="temperature-chart"></div>
+</div>
+
+<div class="panel">
+  <div id="load-chart"></div>
+</div>
+
+<div class="panel">
+  <div id="network-chart"></div>
+</div>
+
+<div class="panel">
+  <div id="memory-chart"></div>
+</div>
+
+<footer id="colophon"></footer>
+
+<script src="https://cdn.jsdelivr.net/npm/uplot@1.6.32/dist/uPlot.iife.min.js"
+        integrity="sha384-Gx3t0zdBAuQOuvvmaLZj7HKEiSgWTAs+VdtNY7wt19QDPTDQjFIwAuXDj0zeN00c"
+        crossorigin="anonymous"></script>
+<script src="/common.js"></script>
+<script src="/charts.js"></script>
+<script>
+"use strict";
+
+readRange(86400);
+
+const CHART_HEIGHT = 200;
+// The pool's score a server is in the pool at or above (ntppool.org's
+// scoring: 10).
+const POOL_IN = 10;
+
+let charts = [];
+
+const fixedTo = (places) => (v) => (v == null ? "--" : v.toFixed(places));
+const celsius = (v) => (v == null ? "--" : `${v.toFixed(1)} °C`);
+const percent = (v) => (v == null ? "--" : `${(100 * v).toFixed(0)}%`);
+// Bytes per second in bits per second, as links are sold.
+function bits(bytesPerSecond) {
+  if (bytesPerSecond == null) return "--";
+  const b = bytesPerSecond * 8;
+  const [scale, unit] = b >= 1e9 ? [1e9, "Gb/s"] : b >= 1e6 ? [1e6, "Mb/s"] : b >= 1e3 ? [1e3, "kb/s"] : [1, "b/s"];
+  return `${(b / scale).toLocaleString(undefined, { maximumFractionDigits: 1 })} ${unit}`;
+}
+const lastOf = (values) => [...values].reverse().find((v) => v != null) ?? null;
+
+function tiles(d) {
+  const l = d.latest;
+  const pool = d.pool.latest;
+  return [
+    pool
+      ? {
+          k: `NTP Pool score, ${age(Math.max(0, Date.now() / 1000 - pool.at))} ago`,
+          v: pool.score.toFixed(1),
+          tone: pool.score < POOL_IN ? "warn" : "",
+          hint: d.pool.address ? `www.ntppool.org/scores/${d.pool.address}` : "",
+        }
+      : { k: "NTP Pool score", v: "--", hint: "set CHRONYMOND_POOL_ADDRESS to record it" },
+    { k: "CPU temperature", v: celsius(l?.cpu_temperature) },
+    { k: "load, 1 / 5 / 15 min", v: l ? l.load.map((v) => v.toFixed(2)).join(" / ") : "--", wide: true },
+    { k: "memory used", v: percent(l?.memory_used) },
+    { k: "received", v: bits(lastOf(d.rx)) },
+    { k: "sent", v: bits(lastOf(d.tx)) },
+  ].map(statTile).join("");
+}
+
+// A fix's tone: none is bad news for a stratum 1.
+const fixTone = (r) => (r.mode >= 2 || r.status === 7 ? "" : "warn");
+const dbhz = (v) => (v == null ? "--" : `${v.toFixed(1)} dB-Hz`);
+
+function receiver(r, n) {
+  const tiles = [
+    { k: `fix, ${esc(r.device)}`, v: r.fix, tone: fixTone(r) },
+    { k: "satellites used / seen", v: `${r.used ?? "--"} / ${r.seen ?? "--"}` },
+    { k: "mean signal, used", v: dbhz(r.snr_used_mean), hint: "carrier-to-noise density of the satellites in use" },
+    { k: "PDOP / TDOP", v: `${r.pdop?.toFixed(1) ?? "--"} / ${r.tdop?.toFixed(1) ?? "--"}` },
+  ].map(statTile).join("");
+  const rows = r.constellations
+    .map((c) => `<tr><td>${esc(c.name)}</td><td>${c.used}</td><td>${c.seen}</td>` +
+      `<td>${esc(dbhz(c.snr_used_mean))}</td><td>${esc(dbhz(c.snr_mean))}</td></tr>`)
+    .join("");
+  const table = rows
+    ? `<table class="numbers" style="margin-top: 10px"><thead><tr><th>Constellation</th><th>Used</th><th>Seen</th>` +
+      `<th>Signal, used</th><th>Signal, all</th></tr></thead><tbody>${rows}</tbody></table>`
+    : `<p class="muted">no satellites by constellation yet</p>`;
+  return `<div class="readings">${tiles}</div>${table}` +
+    `<div id="gps-sats-${n}" style="margin-top: 14px"></div><div id="gps-snr-${n}"></div>`;
+}
+
+async function load(signal) {
+  const q = new URLSearchParams();
+  setBounds(q, rangeBounds());
+  const [d, g] = await Promise.all([
+    ask("/api/health?" + q, signal, HISTORY_TIMEOUT),
+    ask("/api/gnss?" + q, signal, HISTORY_TIMEOUT),
+  ]);
+  for (const c of charts) c.destroy();
+  charts = [];
+  $("tiles").innerHTML = tiles(d);
+  $("gps-panel").hidden = !g.receivers.length;
+  $("gps").innerHTML = g.receivers.map(receiver).join("");
+  for (const id of ["pool-chart", "temperature-chart", "load-chart", "network-chart", "memory-chart"]) $(id).innerHTML = "";
+  $("pool-note").textContent = d.pool.address
+    ? (d.pool.t.length ? "" : "no scores in this range yet: chronymond fetches them every 15 minutes")
+    : "Set CHRONYMOND_POOL_ADDRESS in /etc/default/chronymond to the address the pool knows this server by.";
+  if (!haveUplot) return;
+  const x = d.t.map((t) => t + d.width / 2);
+  const bucket = bucketWords(d.width);
+  g.receivers.forEach((r, n) => {
+    const gx = g.t.map((t) => t + g.width / 2);
+    charts.push(rangeChart($(`gps-sats-${n}`), {
+      title: `Satellites, ${bucketWords(g.width)} buckets`,
+      series: [
+        { label: "used", stroke: TRACE, width: 2, value: (u, v) => fixedTo(1)(v) },
+        { label: "seen", stroke: MATE, width: 2, value: (u, v) => fixedTo(1)(v) },
+      ],
+      data: [gx, r.series.used, r.series.seen],
+      height: CHART_HEIGHT,
+      bounds: g,
+      format: fixedTo(0),
+    }));
+    charts.push(rangeChart($(`gps-snr-${n}`), {
+      title: "Mean signal of the satellites used",
+      series: [{ label: "signal", stroke: TRACE, width: 2, value: (u, v) => dbhz(v) }],
+      data: [gx, r.series.snr],
+      height: CHART_HEIGHT,
+      bounds: g,
+      format: (v) => (v == null ? "--" : `${v.toFixed(1)} dB-Hz`),
+      zero: false,
+    }));
+  });
+  if (d.pool.t.length > 1) {
+    charts.push(rangeChart($("pool-chart"), {
+      title: `NTP Pool score${d.pool.address ? `, ${d.pool.address}` : ""}`,
+      series: [{ label: "score", stroke: TRACE, width: 2, value: (u, v) => fixedTo(1)(v) }],
+      data: [d.pool.t, d.pool.score],
+      height: CHART_HEIGHT,
+      bounds: d,
+      format: fixedTo(0),
+      zero: false,
+    }));
+  }
+  const chart = (id, title, series, data, format, zero = true) =>
+    charts.push(rangeChart($(id), { title, series, data: [x, ...data], height: CHART_HEIGHT, bounds: d, format, zero }));
+  chart("temperature-chart", `CPU temperature, ${bucket} buckets`,
+    [{ label: "CPU", stroke: MATE, width: 2, value: (u, v) => celsius(v) }], [d.cpu_temperature], celsius, false);
+  chart("load-chart", `Load, 1 minute, ${bucket} buckets`,
+    [{ label: "load", stroke: TRACE, width: 2, value: (u, v) => fixedTo(2)(v) }], [d.load], fixedTo(1));
+  chart("network-chart", `Network, every interface but loopback, ${bucket} buckets`, [
+    { label: "received", stroke: TRACE, width: 2, value: (u, v) => bits(v) },
+    { label: "sent", stroke: MATE, width: 2, value: (u, v) => bits(v) },
+  ], [d.rx, d.tx], bits);
+  chart("memory-chart", `Memory used, ${bucket} buckets`,
+    [{ label: "used", stroke: TRACE, width: 2, value: (u, v) => percent(v) }], [d.memory_used], percent);
+}
+
+rangeControl($("ranges"), soon);
+addEventListener("resize", soon);
+content({
+  floor: 60,
+  clear(why) {
+    for (const c of charts) c.destroy();
+    charts = [];
+    showHtml($("tiles"), `<span class="muted">${esc(why)}</span>`);
+  },
+  load,
+});
+</script>

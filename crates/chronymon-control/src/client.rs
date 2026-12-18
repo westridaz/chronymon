@@ -42,6 +42,8 @@ use crate::protocol::Request;
 use crate::protocol::SourceCount;
 use crate::protocol::SourceName;
 use crate::report::Activity;
+use crate::report::ClientAccess;
+use crate::report::ClientAccesses;
 use crate::report::NtpData;
 use crate::report::SelectData;
 use crate::report::ServerStats;
@@ -171,6 +173,30 @@ impl Client {
     /// `activity`.
     pub fn activity(&mut self) -> Result<Activity, Error> {
         self.query(Request::Activity)
+    }
+
+    /// A page of `clients`, chronyd's client log, from `first_index`.
+    pub fn client_accesses(&mut self, first_index: u32) -> Result<ClientAccesses, Error> {
+        self.query(Request::ClientAccesses(first_index))
+    }
+
+    /// Every client in chronyd's client log, a page at a time, at most
+    /// `most`.  Read-only: chronyd's counters are never reset.
+    pub fn all_client_accesses(&mut self, most: usize) -> Result<Vec<ClientAccess>, Error> {
+        let mut clients = Vec::new();
+        let mut index = 0;
+        loop {
+            let page = self.client_accesses(index)?;
+            clients.extend(page.clients);
+            // A page past the end, or one going nowhere, ends it.
+            if page.next_index >= page.indices || page.next_index <= index || clients.len() >= most
+            {
+                break;
+            }
+            index = page.next_index;
+        }
+        clients.truncate(most);
+        Ok(clients)
     }
 
     /// `serverstats`: chronyd's counters as a server.  Refused over

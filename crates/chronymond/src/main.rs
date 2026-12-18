@@ -3,6 +3,7 @@
 //! database.  See `PLAN.md`.
 
 use std::io::ErrorKind;
+use std::net::IpAddr;
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::mpsc;
@@ -27,24 +28,30 @@ use signal_hook::consts::SIGINT;
 use signal_hook::consts::SIGTERM;
 use signal_hook::iterator::Signals;
 
+use crate::clients::Clients;
 use crate::clock::Reading;
 use crate::clock::Steps;
 use crate::collect::Collector;
 use crate::config::ConfigSource;
 use crate::gpsd::Address as GpsdAddress;
 use crate::gpsd::Gpsd;
+use crate::health::Health;
 use crate::ingest::Ingest;
 use crate::lifecycle::Host;
+use crate::pool::Pool;
 use crate::pps::Device as PpsDevice;
 use crate::pps::Pps;
 
+mod clients;
 mod clock;
 mod collect;
 mod config;
 mod gpsd;
+mod health;
 mod host;
 mod ingest;
 mod lifecycle;
+mod pool;
 mod pps;
 mod time;
 
@@ -129,6 +136,18 @@ struct Cli {
     /// by default.
     #[arg(long, env = "CHRONYMOND_GPSD")]
     gpsd: Option<GpsdAddress>,
+
+    /// How often chronyd's client log is counted, seconds: its NTP
+    /// clients, by IP version, those active within as long, and the
+    /// busiest.  0 counts none.
+    #[arg(long, env = "CHRONYMOND_CLIENTS_INTERVAL", default_value_t = 300)]
+    clients_interval: u64,
+
+    /// The address the NTP Pool knows this server by, IPv4 or IPv6, to
+    /// record its pool score (www.ntppool.org/scores/ADDRESS).  None by
+    /// default, and nothing is fetched.
+    #[arg(long, env = "CHRONYMOND_POOL_ADDRESS")]
+    pool_address: Option<IpAddr>,
 
     /// chronyd's PID file, which tells a restart or a crash.
     #[arg(
@@ -281,6 +300,12 @@ struct Daemon<'a> {
     pps: Pps,
     /// gpsd's receivers, if watched.
     gpsd: Option<Gpsd>,
+    /// chronyd's client log, counted every so often.
+    clients: Clients,
+    /// The host's temperature, load, memory and traffic.
+    health: Health,
+    /// The NTP Pool's score, if asked for.
+    pool: Option<Pool>,
     /// The clock's steps, told from its readings poll to poll.
     steps: Steps,
     /// chronyd's state as last told in the daemon's log; none before
@@ -350,6 +375,7 @@ impl Daemon<'_> {
     fn poll(&mut self, log: &mut Log) -> Result<Option<Stop>> {
         let at = Timestamp::now();
         let clocks = Reading::now();
+        let mut counted = None;
         // A fresh socket after any failure: chronyd may have restarted.
         let read = match self
             .client
@@ -359,6 +385,7 @@ impl Daemon<'_> {
             Ok(mut connected) => {
                 let read = self.collector.read(&mut connected);
                 if read.is_ok() {
+                    counted = self.clients.read(&mut connected);
                     self.client = Some(connected);
                 }
                 read
@@ -403,6 +430,13 @@ impl Daemon<'_> {
             self.pps.poll(batch, at)?;
             if let Some(gpsd) = self.gpsd.as_mut() {
                 gpsd.poll(batch, at)?;
+            }
+            if let Some(count) = &counted {
+                count.record(batch, at)?;
+            }
+            self.health.poll(batch, at)?;
+            if let Some(pool) = &self.pool {
+                pool.poll(batch)?;
             }
             let now: Vec<Trouble> = self
                 .pps
@@ -466,6 +500,13 @@ fn run(cli: &Cli) -> Result<()> {
         }
         None => None,
     };
+    let pool = match cli.pool_address {
+        Some(address) => {
+            eprintln!("chronymond: recording the NTP Pool's score of {address}");
+            Some(Pool::start(address).context("starting the pool thread")?)
+        }
+        None => None,
+    };
 
     let (stop, stopped) = mpsc::channel();
     let mut signals = Signals::new([SIGTERM, SIGINT]).context("watching for signals")?;
@@ -509,6 +550,9 @@ fn run(cli: &Cli) -> Result<()> {
         collector,
         pps,
         gpsd,
+        clients: Clients::new(Duration::from_secs(cli.clients_interval)),
+        health: Health::new(health::Sources::default()),
+        pool,
         steps: Steps::default(),
         state: None,
         troubles: None,

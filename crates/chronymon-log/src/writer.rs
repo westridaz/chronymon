@@ -36,6 +36,7 @@ use crate::schema::LOG_TABLES;
 use crate::schema::LOG_TABLES_ASIDE;
 use crate::schema::LOG_TABLES_BACK;
 use crate::schema::META;
+use crate::schema::POOL_ADDRESS;
 use crate::schema::REFCLOCK_LOCKS;
 use crate::schema::RefclockLock;
 use crate::schema::TABLES;
@@ -139,6 +140,75 @@ pub struct Gnss {
     pub hdop: Option<f64>,
     pub vdop: Option<f64>,
     pub tdop: Option<f64>,
+}
+
+/// The host's health as one read found it, as `host_health` holds it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct HostHealth {
+    /// Degrees Celsius; `None` without a thermal zone.
+    pub cpu_temperature: Option<f64>,
+    /// Load averages over 1, 5 and 15 minutes.
+    pub load: [f64; 3],
+    /// Bytes; `None` when not read.
+    pub memory_total: Option<u64>,
+    pub memory_available: Option<u64>,
+    /// Bytes received and sent on every interface but loopback since
+    /// boot.
+    pub rx_bytes: u64,
+    pub tx_bytes: u64,
+}
+
+/// chronyd's client log, counted, as `client_counts` holds it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ClientCounts {
+    pub clients: u64,
+    pub ipv4: u64,
+    pub ipv6: u64,
+    /// Clients whose last request was within `window` seconds.
+    pub active: u64,
+    pub window: u64,
+}
+
+/// One of the busiest clients, as `client_top` holds it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TopClient {
+    pub address: String,
+    pub ntp_hits: u64,
+    pub ntp_drops: u64,
+    /// Log2 seconds between requests.
+    pub interval: Option<i64>,
+    /// Seconds since its last request.
+    pub last_ago: Option<u64>,
+}
+
+/// One constellation of a receiver's satellites, as
+/// `gnss_constellation` holds it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct GnssConstellation {
+    /// `GPS`, `Galileo`, ...
+    pub name: String,
+    pub seen: u64,
+    pub used: u64,
+    /// Mean signal-to-noise ratios, dB-Hz, of those seen and of those
+    /// used that have one.
+    pub snr_mean: Option<f64>,
+    pub snr_used_mean: Option<f64>,
+}
+
+/// One NTP Pool score, as `pool_score` holds it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PoolScore {
+    /// When the pool scored it.
+    pub at: Timestamp,
+    pub score: f64,
+    pub step: f64,
+    /// The offset the pool's monitor measured, seconds, if given.
+    pub offset: Option<f64>,
+}
+
+/// An unsigned count as SQLite's signed integer, saturating.
+fn stored_count(v: u64) -> i64 {
+    i64::try_from(v).unwrap_or(i64::MAX)
 }
 
 /// A file as its file system knows it, the same across renames: its
@@ -511,6 +581,107 @@ impl Batch<'_> {
     pub fn troubles(&self, troubles: &[Trouble]) -> Result<()> {
         let stored: Vec<String> = troubles.iter().map(Trouble::stored).collect();
         self.set_meta(TROUBLES, &stored.join("\n"))
+    }
+
+    /// Record the host's health as of `at`.
+    pub fn host_health(&self, at: Timestamp, health: &HostHealth) -> Result<()> {
+        self.connection.execute(
+            "INSERT INTO host_health (at, cpu_temperature, load1, load5, load15,
+                 memory_total, memory_available, rx_bytes, tx_bytes)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+            params![
+                to_stored(at)?,
+                health.cpu_temperature,
+                health.load[0],
+                health.load[1],
+                health.load[2],
+                health.memory_total.map(stored_count),
+                health.memory_available.map(stored_count),
+                stored_count(health.rx_bytes),
+                stored_count(health.tx_bytes)
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// Record chronyd's client log as counted at `at`, and its busiest
+    /// clients in place of those recorded before.
+    pub fn clients(&self, at: Timestamp, counts: &ClientCounts, top: &[TopClient]) -> Result<()> {
+        let at = to_stored(at)?;
+        self.connection.execute(
+            "INSERT INTO client_counts (at, clients, ipv4, ipv6, active, window)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![
+                at,
+                stored_count(counts.clients),
+                stored_count(counts.ipv4),
+                stored_count(counts.ipv6),
+                stored_count(counts.active),
+                stored_count(counts.window)
+            ],
+        )?;
+        self.connection.execute("DELETE FROM client_top", [])?;
+        let mut insert = self.connection.prepare(
+            "INSERT INTO client_top (rank, at, address, ntp_hits, ntp_drops, interval, last_ago)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+        )?;
+        for (rank, client) in top.iter().enumerate() {
+            insert.execute(params![
+                i64::try_from(rank).unwrap_or(i64::MAX),
+                at,
+                client.address,
+                stored_count(client.ntp_hits),
+                stored_count(client.ntp_drops),
+                client.interval,
+                client.last_ago.map(stored_count)
+            ])?;
+        }
+        Ok(())
+    }
+
+    /// Record the NTP Pool's scores not already recorded, and the
+    /// address they are of.
+    pub fn pool_scores(&self, address: &str, scores: &[PoolScore]) -> Result<()> {
+        self.set_meta(POOL_ADDRESS, address)?;
+        let mut insert = self.connection.prepare(
+            "INSERT OR IGNORE INTO pool_score (at, score, step, offset) VALUES (?1, ?2, ?3, ?4)",
+        )?;
+        for score in scores {
+            insert.execute(params![
+                to_stored(score.at)?,
+                score.score,
+                score.step,
+                score.offset
+            ])?;
+        }
+        Ok(())
+    }
+
+    /// Record `device`'s satellites by constellation as of `at`.
+    pub fn gnss_constellations(
+        &self,
+        at: Timestamp,
+        device: &str,
+        constellations: &[GnssConstellation],
+    ) -> Result<()> {
+        let at = to_stored(at)?;
+        let mut insert = self.connection.prepare(
+            "INSERT INTO gnss_constellation (at, device, constellation, seen, used, snr_mean,
+                 snr_used_mean)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+        )?;
+        for c in constellations {
+            insert.execute(params![
+                at,
+                device,
+                c.name,
+                stored_count(c.seen),
+                stored_count(c.used),
+                c.snr_mean,
+                c.snr_used_mean
+            ])?;
+        }
+        Ok(())
     }
 
     /// Record chronyd's server counters as of `at`.
@@ -960,6 +1131,7 @@ mod tests {
 
     use super::*;
     use crate::schema::GNSS;
+    use crate::schema::HEALTH;
     use crate::schema::POLL_INTERVAL;
     use crate::schema::PULSE_INDEX;
     use crate::schema::SERVER_STATS;
@@ -1193,6 +1365,85 @@ mod tests {
         const { assert!(VERSION >= POLL_INTERVAL) };
         log.write(|batch| batch.poll_interval(Timestamp::UNIX_EPOCH, 1.0))
             .expect("written");
+        let _ = std::fs::remove_dir_all(&directory);
+    }
+
+    #[test]
+    fn adds_health_to_schema_11() {
+        let directory =
+            std::env::temp_dir().join(format!("chronymon-log-v11-{}", std::process::id()));
+        std::fs::create_dir_all(&directory).expect("a directory");
+        let path = directory.join("test.sqlite");
+        let _ = std::fs::remove_file(&path);
+        {
+            let log = Log::open(&path).expect("created");
+            log.connection
+                .execute_batch(
+                    "DROP TABLE host_health; DROP TABLE client_counts;
+                     DROP TABLE client_top; DROP TABLE pool_score;
+                     DROP TABLE gnss_constellation;
+                     UPDATE meta SET value = '11' WHERE key = 'schema_version';",
+                )
+                .expect("downgraded");
+        }
+        let mut log = Log::open(&path).expect("migrated");
+        assert_eq!(schema_version(&log), VERSION);
+        const { assert!(VERSION >= HEALTH) };
+        let health = HostHealth {
+            cpu_temperature: Some(51.5),
+            load: [0.2, 0.1, 0.05],
+            memory_total: Some(8),
+            memory_available: Some(4),
+            rx_bytes: 10,
+            tx_bytes: 20,
+        };
+        let counts = ClientCounts {
+            clients: 3,
+            ipv4: 2,
+            ipv6: 1,
+            active: 1,
+            window: 300,
+        };
+        let top = [TopClient {
+            address: "192.0.2.1".to_owned(),
+            ntp_hits: 9,
+            ntp_drops: 0,
+            interval: Some(6),
+            last_ago: Some(4),
+        }];
+        let score = PoolScore {
+            at: Timestamp::UNIX_EPOCH,
+            score: 20.0,
+            step: 1.0,
+            offset: None,
+        };
+        log.write(|batch| {
+            batch.host_health(Timestamp::UNIX_EPOCH, &health)?;
+            batch.clients(Timestamp::UNIX_EPOCH, &counts, &top)?;
+            batch.clients(Timestamp::UNIX_EPOCH, &counts, &top)?;
+            batch.gnss_constellations(
+                Timestamp::UNIX_EPOCH,
+                "/dev/ttyACM0",
+                &[GnssConstellation {
+                    name: "Galileo".to_owned(),
+                    seen: 8,
+                    used: 6,
+                    snr_mean: Some(38.5),
+                    snr_used_mean: Some(41.0),
+                }],
+            )?;
+            batch.pool_scores("192.0.2.9", &[score, score])
+        })
+        .expect("written");
+        let count = |table: &str| -> i64 {
+            log.connection
+                .query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |row| {
+                    row.get(0)
+                })
+                .expect("a count")
+        };
+        // The top replaced, the score once.
+        assert_eq!((count("client_top"), count("pool_score")), (1, 1));
         let _ = std::fs::remove_dir_all(&directory);
     }
 

@@ -22,7 +22,7 @@ use serde_json::json;
 use crate::api;
 
 /// The range when none is asked for: a day.
-const DEFAULT_RANGE: f64 = 86_400.0;
+pub(crate) const DEFAULT_RANGE: f64 = 86_400.0;
 /// About how many buckets a range is cut into.
 const DEFAULT_BUCKETS: f64 = 240.0;
 /// Bucket widths, seconds: the narrowest at least the range over
@@ -36,7 +36,7 @@ const PEAK_INTERVAL: f64 = 30.0;
 
 const NANOSECONDS: f64 = 1e9;
 
-fn seconds(stored: i64) -> f64 {
+pub(crate) fn seconds(stored: i64) -> f64 {
     stored as f64 / NANOSECONDS
 }
 
@@ -51,14 +51,14 @@ fn width(span: f64) -> f64 {
 
 /// A range cut into buckets, each summing what fell in it.
 #[derive(Debug, Clone)]
-struct Grid {
-    from: f64,
-    to: f64,
-    width: f64,
+pub(crate) struct Grid {
+    pub(crate) from: f64,
+    pub(crate) to: f64,
+    pub(crate) width: f64,
 }
 
 impl Grid {
-    fn new(from: f64, to: f64) -> Self {
+    pub(crate) fn new(from: f64, to: f64) -> Self {
         // Aligned to the width, so a bucket of an hour is an hour of
         // the clock.
         let width = width(to - from);
@@ -66,12 +66,21 @@ impl Grid {
         Self { from, to, width }
     }
 
-    fn len(&self) -> usize {
+    pub(crate) fn len(&self) -> usize {
         (((self.to - self.from) / self.width).ceil().max(1.0)) as usize
     }
 
+    /// The bucket `t`, unix seconds, falls in, if inside the grid.
+    pub(crate) fn index(&self, t: f64) -> Option<usize> {
+        if t < self.from || t > self.to {
+            return None;
+        }
+        let i = ((t - self.from) / self.width).floor() as usize;
+        Some(i.min(self.len() - 1))
+    }
+
     /// Each bucket's start, unix seconds.
-    fn starts(&self) -> Vec<f64> {
+    pub(crate) fn starts(&self) -> Vec<f64> {
         (0..self.len())
             .map(|i| self.from + i as f64 * self.width)
             .collect()
@@ -111,7 +120,7 @@ impl Grid {
 }
 
 /// Per second, or null where nothing was known.
-fn rates(sums: &[f64], covered: &[f64]) -> Vec<Value> {
+pub(crate) fn rates(sums: &[f64], covered: &[f64]) -> Vec<Value> {
     sums.iter()
         .zip(covered)
         .map(|(s, c)| if *c > 0.0 { json!(s / c) } else { Value::Null })
@@ -119,14 +128,14 @@ fn rates(sums: &[f64], covered: &[f64]) -> Vec<Value> {
 }
 
 /// One served counter over the grid.
-struct Series {
-    sums: Vec<f64>,
-    covered: Vec<f64>,
-    total: f64,
+pub(crate) struct Series {
+    pub(crate) sums: Vec<f64>,
+    pub(crate) covered: Vec<f64>,
+    pub(crate) total: f64,
 }
 
 impl Series {
-    fn new(n: usize) -> Self {
+    pub(crate) fn new(n: usize) -> Self {
         Self {
             sums: vec![0.0; n],
             covered: vec![0.0; n],
@@ -134,7 +143,7 @@ impl Series {
         }
     }
 
-    fn add(&mut self, grid: &Grid, a: f64, b: f64, amount: f64) {
+    pub(crate) fn add(&mut self, grid: &Grid, a: f64, b: f64, amount: f64) {
         grid.spread(a, b, amount, &mut self.sums, &mut self.covered);
         self.total += amount * grid.inside(a, b);
     }
