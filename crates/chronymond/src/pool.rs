@@ -8,6 +8,7 @@ use std::thread;
 use std::time::Duration;
 
 use chronymon_log::writer::Batch;
+use chronymon_log::writer::PoolMonitor;
 use chronymon_log::writer::PoolScore;
 use jiff::Timestamp;
 use serde_json::Value;
@@ -21,50 +22,68 @@ const RETRY: Duration = Duration::from_secs(5 * 60);
 const TIMEOUT: Duration = Duration::from_secs(20);
 /// Scores asked for each time: more than fit between two fetches.
 const LIMIT: u32 = 100;
+/// History entries asked for with the monitors: enough for each one's
+/// newest.
+const MONITORS_LIMIT: u32 = 200;
 const SITE: &str = "https://www.ntppool.org";
 
-/// The fetching thread's scores, as they arrive.
+/// One fetch's findings: the server's score history, and its monitors.
+#[derive(Debug)]
+struct Fetched {
+    scores: Vec<PoolScore>,
+    /// None when the monitors' fetch failed and the score's did not.
+    monitors: Option<Vec<PoolMonitor>>,
+}
+
+/// The fetching thread's findings, as they arrive.
 #[derive(Debug)]
 pub(crate) struct Pool {
     address: IpAddr,
-    scores: mpsc::Receiver<Vec<PoolScore>>,
+    fetched: mpsc::Receiver<Fetched>,
 }
 
 impl Pool {
     /// Start fetching the score of `address`.
     pub(crate) fn start(address: IpAddr) -> std::io::Result<Self> {
-        let (send, scores) = mpsc::channel();
+        let (send, fetched) = mpsc::channel();
         thread::Builder::new()
             .name("chronymond-pool".to_owned())
             .spawn(move || fetch_forever(address, &send))?;
-        Ok(Self { address, scores })
+        Ok(Self { address, fetched })
     }
 
-    /// Record whatever scores arrived since the last poll.
+    /// Record whatever arrived since the last poll.
     pub(crate) fn poll(&self, batch: &Batch<'_>) -> chronymon_log::error::Result<()> {
-        for scores in self.scores.try_iter() {
-            batch.pool_scores(&self.address.to_string(), &scores)?;
+        for fetched in self.fetched.try_iter() {
+            batch.pool_scores(&self.address.to_string(), &fetched.scores)?;
+            if let Some(monitors) = &fetched.monitors {
+                batch.pool_monitors(monitors)?;
+            }
         }
         Ok(())
     }
 }
 
-fn fetch_forever(address: IpAddr, send: &mpsc::Sender<Vec<PoolScore>>) {
+fn fetch_forever(address: IpAddr, send: &mpsc::Sender<Fetched>) {
     let agent: ureq::Agent = ureq::Agent::config_builder()
         .timeout_global(Some(TIMEOUT))
         .user_agent(concat!("chronymon/", env!("CARGO_PKG_VERSION")))
         .build()
         .into();
     let url = format!("{SITE}/scores/{address}/json?limit={LIMIT}");
+    let monitors_url = format!("{SITE}/scores/{address}/json?monitor=*&limit={MONITORS_LIMIT}");
     let mut failing = false;
     loop {
-        let wait = match fetch(&agent, &url) {
+        let wait = match get(&agent, &url).and_then(|body| parse(&body)) {
             Ok(scores) => {
                 if failing {
                     eprintln!("chronymond: pool score: fetched again");
                     failing = false;
                 }
-                if send.send(scores).is_err() {
+                let monitors = get(&agent, &monitors_url)
+                    .and_then(|body| parse_monitors(&body))
+                    .ok();
+                if send.send(Fetched { scores, monitors }).is_err() {
                     return;
                 }
                 EVERY
@@ -81,15 +100,54 @@ fn fetch_forever(address: IpAddr, send: &mpsc::Sender<Vec<PoolScore>>) {
     }
 }
 
-fn fetch(agent: &ureq::Agent, url: &str) -> Result<Vec<PoolScore>, String> {
-    let body = agent
+fn get(agent: &ureq::Agent, url: &str) -> Result<String, String> {
+    agent
         .get(url)
         .call()
         .map_err(|e| format!("{url}: {e}"))?
         .body_mut()
         .read_to_string()
-        .map_err(|e| format!("{url}: {e}"))?;
-    parse(&body)
+        .map_err(|e| format!("{url}: {e}"))
+}
+
+/// The monitors in the API's answer for every monitor (`monitor=*`):
+/// each with its status, score and mean round trip, and the offset and
+/// round trip of its newest entry in `history`.
+fn parse_monitors(body: &str) -> Result<Vec<PoolMonitor>, String> {
+    let value: Value = serde_json::from_str(body).map_err(|e| format!("not JSON: {e}"))?;
+    let monitors = value
+        .get("monitors")
+        .and_then(Value::as_array)
+        .ok_or("no monitors in the answer")?;
+    let history = value.get("history").and_then(Value::as_array);
+    let newest = |id: i64| {
+        history?
+            .iter()
+            .filter(|h| h.get("monitor_id").and_then(Value::as_i64) == Some(id))
+            .max_by_key(|h| h.get("ts").and_then(Value::as_i64).unwrap_or(0))
+    };
+    Ok(monitors
+        .iter()
+        .filter_map(|m| {
+            let id = m.get("id")?.as_i64()?;
+            let text = |name: &str| m.get(name).and_then(Value::as_str).unwrap_or("").to_owned();
+            let last = newest(id);
+            Some(PoolMonitor {
+                id,
+                name: text("name"),
+                kind: text("type"),
+                status: text("status"),
+                score: m.get("score").and_then(Value::as_f64),
+                avg_rtt: m.get("avg_rtt").and_then(Value::as_f64),
+                at: m
+                    .get("ts")
+                    .and_then(Value::as_str)
+                    .and_then(|ts| ts.parse::<Timestamp>().ok()),
+                offset: last.and_then(|h| h.get("offset")).and_then(Value::as_f64),
+                rtt: last.and_then(|h| h.get("rtt")).and_then(Value::as_f64),
+            })
+        })
+        .collect())
 }
 
 /// The scores in the API's answer: its `history`, each with its time,
@@ -133,5 +191,32 @@ mod tests {
         );
         assert_eq!(scores[1].offset, Some(0.000_012));
         assert!(parse("{}").is_err());
+    }
+
+    #[test]
+    fn parses_the_monitors() {
+        // The shape www.ntppool.org answered with for monitor=*,
+        // 2026-12-19.
+        let body = r#"{"history":[
+            {"ts":1797670002,"offset":0.0000025,"step":1,"score":20,"monitor_id":85,"status":"testing","rtt":11.2},
+            {"ts":1797660000,"offset":0.0004,"step":1,"score":20,"monitor_id":85,"status":"testing","rtt":12.0}],
+            "monitors":[
+            {"id":85,"name":"deksf1-1a6a7hp","type":"monitor","ts":"2026-12-19T08:46:40Z","score":20,"status":"testing","avg_rtt":11.319},
+            {"id":24,"name":"recentmedian","type":"score","ts":"2026-12-19T08:40:00Z","score":20,"status":"active"}],
+            "server":{"ip":"2a02:a469:614a:5::10"}}"#;
+        let monitors = parse_monitors(body).expect("monitors");
+        assert_eq!(monitors.len(), 2);
+        let m = &monitors[0];
+        assert_eq!(
+            (m.id, m.name.as_str(), m.status.as_str()),
+            (85, "deksf1-1a6a7hp", "testing")
+        );
+        assert_eq!(
+            (m.offset, m.rtt),
+            (Some(0.000_002_5), Some(11.2)),
+            "the newest"
+        );
+        assert_eq!(m.at.map(|t| t.as_second()), Some(1_797_670_000));
+        assert_eq!(monitors[1].offset, None);
     }
 }

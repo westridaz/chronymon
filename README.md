@@ -25,15 +25,15 @@ Synthetic data; `make screenshots` retakes them.
 
 Installing the Debian package is the easiest way.  One package,
 `chronymon`, carries both programs and starts both.  Take the amd64 or
-arm64 `.deb` from the
-[latest release](https://github.com/charlieh0tel/chronymon/releases/latest),
-or from the [APT repository](https://github.com/charlieh0tel/apt-repo):
+arm64 `.deb` from this fork's
+[releases](https://github.com/westridaz/chronymon/releases):
 
-    sudo apt install ./chronymon_<version>_amd64.deb
+    sudo apt install ./chronymon_<version>_arm64.deb
 
-Betas, tagged like `v1.2.0-beta.1`, are
-[pre-releases](https://github.com/charlieh0tel/chronymon/releases) on
-GitHub only, never in the APT repository.
+This is Fournine's fork of
+[chronymon](https://github.com/charlieh0tel/chronymon), with Traffic
+and Health pages, Prometheus metrics and more; its releases are
+GitHub pre-releases, not in the upstream APT repository.
 
 To build the package yourself, with
 [cargo-deb](https://github.com/kornelski/cargo-deb):

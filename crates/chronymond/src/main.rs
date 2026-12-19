@@ -41,6 +41,7 @@ use crate::lifecycle::Host;
 use crate::pool::Pool;
 use crate::pps::Device as PpsDevice;
 use crate::pps::Pps;
+use crate::retention::Retention;
 
 mod clients;
 mod clock;
@@ -53,6 +54,7 @@ mod ingest;
 mod lifecycle;
 mod pool;
 mod pps;
+mod retention;
 mod time;
 
 /// Options, each also settable in the environment, which is how
@@ -148,6 +150,12 @@ struct Cli {
     /// default, and nothing is fetched.
     #[arg(long, env = "CHRONYMOND_POOL_ADDRESS")]
     pool_address: Option<IpAddr>,
+
+    /// Days of measurements kept: older rows are deleted hourly, a
+    /// little at a time.  The journal, the pool's scores and the reports
+    /// are kept whatever this says.  0 keeps all.
+    #[arg(long, env = "CHRONYMOND_RETENTION_DAYS", default_value_t = 0)]
+    retention_days: u64,
 
     /// chronyd's PID file, which tells a restart or a crash.
     #[arg(
@@ -306,6 +314,8 @@ struct Daemon<'a> {
     health: Health,
     /// The NTP Pool's score, if asked for.
     pool: Option<Pool>,
+    /// The days of measurements kept.
+    retention: Retention,
     /// The clock's steps, told from its readings poll to poll.
     steps: Steps,
     /// chronyd's state as last told in the daemon's log; none before
@@ -438,6 +448,7 @@ impl Daemon<'_> {
             if let Some(pool) = &self.pool {
                 pool.poll(batch)?;
             }
+            self.retention.poll(batch, at)?;
             let now: Vec<Trouble> = self
                 .pps
                 .troubles()
@@ -553,6 +564,7 @@ fn run(cli: &Cli) -> Result<()> {
         clients: Clients::new(Duration::from_secs(cli.clients_interval)),
         health: Health::new(health::Sources::default()),
         pool,
+        retention: Retention::new(cli.retention_days),
         steps: Steps::default(),
         state: None,
         troubles: None,

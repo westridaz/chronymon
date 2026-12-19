@@ -123,7 +123,6 @@ fn about(cli: &Cli) -> Value {
         "copyright": format!("{COPYRIGHT_FROM} {}", holders.join(", ")),
         "license": env!("CARGO_PKG_LICENSE"),
         "version": env!("CARGO_PKG_VERSION"),
-        "repository": env!("CARGO_PKG_REPOSITORY"),
         "database": cli.database.display().to_string(),
     })
 }
@@ -204,6 +203,7 @@ fn main() -> Result<()> {
             "/api/health" => json(health::health(database, query)),
             "/api/clients" => json(health::clients(database, query)),
             "/api/gnss" => json(health::gnss(database, query)),
+            "/api/sky" => json(health::sky(database, query)),
             "/metrics" => match metrics::metrics(database) {
                 Ok(text) => Response::ok(PROMETHEUS, text),
                 Err(e) => Response {

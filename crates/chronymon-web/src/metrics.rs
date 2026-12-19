@@ -344,6 +344,18 @@ fn metrics_of(reader: &Reader) -> Result<String> {
             &[("family", "ipv6")],
             c.ipv6 as f64,
         );
+        if let (Some(local), Some(local_active)) = (c.local, c.local_active) {
+            m.gauge(
+                "chrony_clients_local",
+                "NTP clients in the log on the LAN.",
+                local as f64,
+            );
+            m.gauge(
+                "chrony_clients_local_active",
+                "NTP clients on the LAN active within the count's window.",
+                local_active as f64,
+            );
+        }
     }
 
     if let Some(h) = reader.latest_host_health()? {
@@ -475,6 +487,34 @@ fn metrics_of(reader: &Reader) -> Result<String> {
             &[("address", &address)],
             seconds(score.at),
         );
+        for monitor in reader
+            .pool_monitors()?
+            .into_iter()
+            .filter(|m| m.kind == "monitor")
+        {
+            let labels = [
+                ("monitor", monitor.name.as_str()),
+                ("status", monitor.status.as_str()),
+            ];
+            if let Some(score) = monitor.score {
+                m.sample(
+                    "ntppool_monitor_score",
+                    "gauge",
+                    "Each NTP Pool monitor's score of this server.",
+                    &labels,
+                    score,
+                );
+            }
+            if let Some(offset) = monitor.offset {
+                m.sample(
+                    "ntppool_monitor_offset_seconds",
+                    "gauge",
+                    "The offset each monitor last measured.",
+                    &labels,
+                    offset,
+                );
+            }
+        }
     }
     Ok(m.text)
 }

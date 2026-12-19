@@ -15,9 +15,9 @@ resolver = "3"
 version = "1.5.2-dev1"
 edition = "2024"
 rust-version = "1.89"
-authors = ["Christopher Hoover <ch@murgatroid.com>"]
+authors = ["Fournine"]
 license = "MIT OR Apache-2.0"
-repository = "https://github.com/charlieh0tel/chronymon"
+repository = "https://github.com/westridaz/chronymon"
 
 [profile.release]
 strip = "symbols"

@@ -152,11 +152,11 @@ test("Titles: the program at its host, as chronymon@host", async ({ page }) => {
   await expect(page.locator("#kiosk-head")).toContainText(`chronyd@${host}`);
 });
 
-test("Colophon: links to the repository and its issues", async ({ page }) => {
+test("Colophon: the copyright and what it is based on, no links", async ({ page }) => {
   await page.goto("/");
   const colophon = page.locator("#colophon");
-  await expect(colophon.locator("a", { hasText: "github" })).toHaveAttribute("href", /github\.com\/[^/]+\/chronymon$/);
-  await expect(colophon.locator("a", { hasText: "issues" })).toHaveAttribute("href", /github\.com\/[^/]+\/chronymon\/issues$/);
+  await expect(colophon).toContainText("based on chronymon");
+  await expect(colophon.locator("a")).toHaveCount(0);
 });
 
 // A page reloads itself once the server it came from is replaced: only

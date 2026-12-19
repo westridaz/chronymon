@@ -1,6 +1,6 @@
 [Unit]
 Description=Browser view of chronyd's tracking and source statistics
-Documentation=https://github.com/charlieh0tel/chronymon
+Documentation=https://github.com/westridaz/chronymon
 
 [Service]
 Type=exec

@@ -130,7 +130,7 @@ open work.
 - Link an HTML file in the repo from Markdown through
   `https://htmlpreview.github.io/?` followed by its GitHub URL, so it
   renders:
-  `https://htmlpreview.github.io/?https://github.com/charlieh0tel/chronymon/blob/main/docs/<page>.html`.
+  `https://htmlpreview.github.io/?https://github.com/westridaz/chronymon/blob/main/docs/<page>.html`.
 
 ## Working style
 

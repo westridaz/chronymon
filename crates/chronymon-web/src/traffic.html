@@ -44,7 +44,7 @@
 <div class="panel">
   <h2>Clients</h2>
   <div class="readings" id="client-tiles"></div>
-  <div id="clients-chart"></div>
+  <div id="clients-chart" style="margin-top: 14px"></div>
   <div id="top-clients" style="overflow-x: auto"></div>
 </div>
 
@@ -120,8 +120,12 @@ function clientTiles(c) {
   const l = c.latest;
   if (!l) return `<span class="muted">not counted yet: chronymond counts chronyd's client log every few minutes</span>`;
   const share6 = l.clients ? ` (${Math.round((100 * l.ipv6) / l.clients)}%)` : "";
+  const split = l.local_active != null;
   return [
-    { k: `active, last ${age(l.window)}`, v: whole(l.active) },
+    split
+      ? { k: `internet, active last ${age(l.window)}`, v: whole(l.active - l.local_active) }
+      : { k: `active, last ${age(l.window)}`, v: whole(l.active) },
+    ...(split ? [{ k: `LAN, active last ${age(l.window)}`, v: whole(l.local_active) }] : []),
     { k: "in chronyd's client log", v: whole(l.clients) },
     { k: "IPv4", v: whole(l.ipv4) },
     { k: `IPv6${share6}`, v: whole(l.ipv6) },
@@ -129,15 +133,22 @@ function clientTiles(c) {
   ].map(statTile).join("");
 }
 
-function topClients(c) {
-  if (!c.top.length) return "";
-  const rows = c.top
+function clientTable(title, clients) {
+  if (!clients.length) return "";
+  const rows = clients
     .map((t) =>
       `<tr><td>${esc(t.address)}</td><td>${whole(t.ntp_hits)}</td><td>${whole(t.ntp_drops)}</td>` +
       `<td>${esc(pollWords(t.interval))}</td><td>${t.last_ago == null ? "--" : esc(age(t.last_ago)) + " ago"}</td></tr>`)
     .join("");
-  return `<h2 style="margin-top: 14px">Busiest clients</h2><table class="numbers"><thead><tr><th>Client</th>` +
+  return `<h2 style="margin-top: 14px">${esc(title)}</h2><table class="numbers"><thead><tr><th>Client</th>` +
     `<th>Requests</th><th>Dropped</th><th>Every</th><th>Last</th></tr></thead><tbody>${rows}</tbody></table>`;
+}
+
+// The busiest from the internet, the pool's clients, and on the LAN
+// apart: the LAN's, asking every few seconds, would fill one list.
+function topClients(c) {
+  return clientTable("Busiest from the internet", c.top.filter((t) => !t.local)) +
+    clientTable("Busiest on the LAN", c.top.filter((t) => t.local));
 }
 
 function upstreamTable(d) {
@@ -227,8 +238,9 @@ function clientsChart(c) {
     series: [
       { label: "active", stroke: TRACE, width: 2, value: (u, v) => whole(v) },
       { label: "in the log", stroke: MATE, width: 2, value: (u, v) => whole(v) },
+      { label: "LAN active", stroke: "#a78bfa", width: 2, value: (u, v) => whole(v) },
     ],
-    data: [c.t, c.active, c.clients],
+    data: [c.t, c.active, c.clients, c.local_active],
     height: UPSTREAM_HEIGHT,
     bounds: c,
     format: whole,

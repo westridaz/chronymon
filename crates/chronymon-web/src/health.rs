@@ -9,7 +9,9 @@ use anyhow::Result;
 use chronymon_log::reader::ConstellationRow;
 use chronymon_log::reader::HostHealthRow;
 use chronymon_log::reader::Reader;
+use chronymon_log::reader::SatelliteRow;
 use chronymon_log::reader::SkyPoint;
+use chronymon_log::reader::SyncState;
 use serde_json::Value;
 use serde_json::json;
 
@@ -48,7 +50,12 @@ fn means(grid: &Grid, points: impl Iterator<Item = (f64, Option<f64>)>) -> Vec<V
 
 /// Every so many of `rows`, so at most [`MOST_POINTS`], the newest kept.
 fn thinned<T: Clone>(rows: &[T]) -> Vec<T> {
-    let every = rows.len().div_ceil(MOST_POINTS).max(1);
+    thinned_to(rows, MOST_POINTS)
+}
+
+/// Every so many of `rows`, so at most `most`, the newest kept.
+fn thinned_to<T: Clone>(rows: &[T], most: usize) -> Vec<T> {
+    let every = rows.len().div_ceil(most.max(1)).max(1);
     let mut kept: Vec<T> = rows.iter().rev().step_by(every).cloned().collect();
     kept.reverse();
     kept
@@ -85,6 +92,36 @@ fn traffic(grid: &Grid, rows: &[HostHealthRow]) -> (Vec<Value>, Vec<Value>) {
     (rates(&rx.sums, &rx.covered), rates(&tx.sums, &tx.covered))
 }
 
+/// The longest a tracking row's state is taken to last: a longer gap is
+/// chronymond or chronyd down, unknown rather than good or bad.
+const LONGEST_STATE: f64 = 300.0;
+
+/// The shares of the known time from `from` to `to` that chronyd was
+/// synchronized, and at stratum 1, from its tracking rows.
+fn availability(rows: &[SyncState], from: f64, to: f64) -> Value {
+    let (mut known, mut synchronized, mut stratum1) = (0.0, 0.0, 0.0);
+    for pair in rows.windows(2) {
+        let (a, b) = (seconds(pair[0].at).max(from), seconds(pair[1].at).min(to));
+        let span = (b - a).min(LONGEST_STATE);
+        if span <= 0.0 {
+            continue;
+        }
+        known += span;
+        if pair[0].synchronized {
+            synchronized += span;
+            if pair[0].stratum == 1 {
+                stratum1 += span;
+            }
+        }
+    }
+    let share = |part: f64| (known > 0.0).then(|| part / known);
+    json!({
+        "known": known,
+        "synchronized": share(synchronized),
+        "stratum1": share(stratum1),
+    })
+}
+
 fn health_of(reader: &Reader, from: f64, to: f64) -> Result<Value> {
     let grid = Grid::new(from, to);
     let rows = reader.host_health(grid.from, to)?;
@@ -105,9 +142,20 @@ fn health_of(reader: &Reader, from: f64, to: f64) -> Result<Value> {
         })
     });
     let scores = thinned(&reader.pool_scores(from, to)?);
+    let size = reader.database_size()?;
     let pool = json!({
         "address": reader.pool_address()?,
         "latest": reader.latest_pool_score()?.map(|s| json!({ "at": seconds(s.at), "score": s.score })),
+        "monitors": reader.pool_monitors()?.into_iter().map(|m| json!({
+            "name": m.name,
+            "type": m.kind,
+            "status": m.status,
+            "score": m.score,
+            "avg_rtt": m.avg_rtt,
+            "at": m.at.map(seconds),
+            "offset": m.offset,
+            "rtt": m.rtt,
+        })).collect::<Vec<_>>(),
         "t": scores.iter().map(|s| seconds(s.at)).collect::<Vec<_>>(),
         "score": scores.iter().map(|s| s.score).collect::<Vec<_>>(),
     });
@@ -123,6 +171,13 @@ fn health_of(reader: &Reader, from: f64, to: f64) -> Result<Value> {
         "tx": tx,
         "latest": latest,
         "pool": pool,
+        "availability": availability(&reader.sync_states(from, to)?, from, to),
+        "database": {
+            "bytes": size.bytes,
+            "free_bytes": size.free_bytes,
+            "oldest": size.oldest.map(seconds),
+            "retention_days": reader.retention_days()?,
+        },
     }))
 }
 
@@ -216,6 +271,57 @@ pub(crate) fn gnss(path: &Path, query: &str) -> Result<Value> {
     })
 }
 
+/// The most track points sent for the sky plot.
+const MOST_TRACK_POINTS: usize = 20_000;
+
+/// `/api/sky?from=&to=`: each receiver's satellites now, where they are
+/// and their signal, and their tracks across the sky over the range.
+pub(crate) fn sky(path: &Path, query: &str) -> Result<Value> {
+    let (from, to) = range(query)?;
+    api::read_database(path, |reader| {
+        let rows = reader.satellites(from, to)?;
+        let mut devices: Vec<&str> = rows.iter().map(|r| r.device.as_str()).collect();
+        devices.sort_unstable();
+        devices.dedup();
+        let receivers: Vec<Value> = devices
+            .into_iter()
+            .map(|device| {
+                let mine: Vec<&SatelliteRow> = rows.iter().filter(|r| r.device == device).collect();
+                let newest = mine.iter().map(|r| r.at).max().unwrap_or(0);
+                let now: Vec<Value> = mine
+                    .iter()
+                    .filter(|r| r.at == newest)
+                    .map(|r| {
+                        json!({
+                            "constellation": r.constellation,
+                            "svid": r.svid,
+                            "azimuth": r.azimuth,
+                            "elevation": r.elevation,
+                            "snr": r.snr,
+                            "used": r.used,
+                        })
+                    })
+                    .collect();
+                let placed: Vec<&&SatelliteRow> = mine
+                    .iter()
+                    .filter(|r| r.azimuth.is_some() && r.elevation.is_some())
+                    .collect();
+                let tracks: Vec<[Option<f64>; 3]> = thinned_to(&placed, MOST_TRACK_POINTS)
+                    .into_iter()
+                    .map(|r| [r.azimuth, r.elevation, r.snr])
+                    .collect();
+                json!({
+                    "device": device,
+                    "at": seconds(newest),
+                    "satellites": now,
+                    "tracks": tracks,
+                })
+            })
+            .collect();
+        Ok(json!({ "from": from, "to": to, "receivers": receivers }))
+    })
+}
+
 /// `/api/clients?from=&to=`.
 pub(crate) fn clients(path: &Path, query: &str) -> Result<Value> {
     let (from, to) = range(query)?;
@@ -229,6 +335,8 @@ pub(crate) fn clients(path: &Path, query: &str) -> Result<Value> {
                 "ipv6": c.ipv6,
                 "active": c.active,
                 "window": c.window,
+                "local": c.local,
+                "local_active": c.local_active,
             })
         });
         let top: Vec<Value> = reader
@@ -241,6 +349,7 @@ pub(crate) fn clients(path: &Path, query: &str) -> Result<Value> {
                     "ntp_drops": c.ntp_drops,
                     "interval": c.interval,
                     "last_ago": c.last_ago,
+                    "local": c.local,
                     "at": seconds(c.at),
                 })
             })
@@ -251,6 +360,7 @@ pub(crate) fn clients(path: &Path, query: &str) -> Result<Value> {
             "t": counts.iter().map(|c| seconds(c.at)).collect::<Vec<_>>(),
             "clients": counts.iter().map(|c| c.clients).collect::<Vec<_>>(),
             "active": counts.iter().map(|c| c.active).collect::<Vec<_>>(),
+            "local_active": counts.iter().map(|c| c.local_active).collect::<Vec<_>>(),
             "ipv4": counts.iter().map(|c| c.ipv4).collect::<Vec<_>>(),
             "ipv6": counts.iter().map(|c| c.ipv6).collect::<Vec<_>>(),
             "latest": latest,
@@ -292,6 +402,27 @@ mod tests {
         // A reboot, the counters back to near 0: not traffic.
         let (rx, _) = traffic(&grid, &[row(0, 9000, 50.0), row(60, 10, 50.0)]);
         assert!(rx[0].is_null());
+    }
+
+    #[test]
+    fn availability_over_the_known_time() {
+        let state = |second: i64, stratum: i64, synchronized: bool| SyncState {
+            at: second * 1_000_000_000,
+            stratum,
+            synchronized,
+        };
+        // 100 s at stratum 1, 100 s at 2, then an hour's gap counted as
+        // LONGEST_STATE at most.
+        let rows = [
+            state(0, 1, true),
+            state(100, 2, true),
+            state(200, 1, false),
+            state(3800, 1, true),
+        ];
+        let got = availability(&rows, 0.0, 4000.0);
+        assert_eq!(got["known"], json!(500.0));
+        assert_eq!(got["synchronized"], json!(0.4));
+        assert_eq!(got["stratum1"], json!(0.2));
     }
 
     #[test]

@@ -280,3 +280,13 @@ dialog#fit-dialog::backdrop { background: rgb(0 0 0 / 0.6); }
 #fits .fit button { position: absolute; top: 6px; right: 6px; padding: 2px 10px; font-size: 12px; }
 pre.tempcomp { margin: 0; overflow-x: auto; padding: 10px 84px 10px 12px; background: var(--bg);
                border: 1px solid var(--line); border-radius: 6px; line-height: 1.5; }
+
+/* Health: the sky plot beside each satellite's signal. */
+.sky-row { display: flex; flex-wrap: wrap; gap: 24px; align-items: flex-start; }
+.sky-row svg { max-width: 100%; height: auto; }
+.sky-row p { max-width: 360px; }
+.sat-bars { display: flex; align-items: flex-end; gap: 4px; height: 220px; padding-top: 16px; overflow-x: auto; }
+.sat-bar { display: flex; flex-direction: column; align-items: center; justify-content: flex-end; height: 100%; min-width: 26px; }
+.sat-fill { width: 18px; background: var(--accent); border-radius: 3px 3px 0 0; min-height: 1px; }
+.sat-value, .sat-label { font-size: 10px; color: var(--dim); font-variant-numeric: tabular-nums; }
+.sat-label { margin-top: 4px; }

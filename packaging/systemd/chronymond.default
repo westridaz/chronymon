@@ -55,5 +55,10 @@
 # Health page.  None by default, and nothing is fetched.
 #CHRONYMOND_POOL_ADDRESS=2001:db8::123
 
+# Days of measurements kept: older rows are deleted hourly, a little at
+# a time, so the database stops growing.  The journal, the pool's
+# scores and the reports are kept whatever this says.  0 keeps all.
+#CHRONYMOND_RETENTION_DAYS=0
+
 # chronyd's PID file, which tells a restart from a crash.
 #CHRONYMOND_PID_FILE=/run/chrony/chronyd.pid

@@ -16,7 +16,8 @@ use chronymon_log::writer::ClientCounts;
 use chronymon_log::writer::TopClient;
 use jiff::Timestamp;
 
-/// How many of the busiest clients are kept.
+/// How many of the busiest clients are kept, on the LAN and from the
+/// internet each.
 const TOP: usize = 25;
 /// The most clients read: chronyd's default `clientloglimit` holds a
 /// few thousand; a larger one is read no further.
@@ -88,7 +89,28 @@ impl Count {
     }
 }
 
-/// The client log's NTP clients counted, and the busiest `TOP`.
+/// Whether `address` is on the LAN rather than the internet: private
+/// (RFC 1918), shared (RFC 6598, carrier-grade NAT), link-local,
+/// loopback, or IPv6 unique-local (`fc00::/7`).
+fn local(address: &Address) -> bool {
+    match address {
+        Address::Ip(IpAddr::V4(ip)) => {
+            let [a, b, ..] = ip.octets();
+            ip.is_private()
+                || ip.is_link_local()
+                || ip.is_loopback()
+                || (a == 100 && (64..128).contains(&b))
+        }
+        Address::Ip(IpAddr::V6(ip)) => {
+            let first = ip.segments()[0];
+            ip.is_loopback() || (first & 0xfe00) == 0xfc00 || (first & 0xffc0) == 0xfe80
+        }
+        _ => false,
+    }
+}
+
+/// The client log's NTP clients counted, and the busiest `TOP` on the
+/// LAN and from the internet each.
 fn count(clients: &[ClientAccess], window: u64) -> Count {
     let ntp: Vec<&ClientAccess> = clients.iter().filter(|c| c.ntp_hits > 0).collect();
     let is = |v4: bool| {
@@ -100,11 +122,14 @@ fn count(clients: &[ClientAccess], window: u64) -> Count {
         .iter()
         .filter(|c| c.last_ntp_ago.is_some_and(|ago| u64::from(ago) <= window))
         .count() as u64;
+    let is_active = |c: &&&ClientAccess| c.last_ntp_ago.is_some_and(|ago| u64::from(ago) <= window);
+    let on_lan: Vec<&&ClientAccess> = ntp.iter().filter(|c| local(&c.address)).collect();
     let mut busiest = ntp.clone();
     busiest.sort_by_key(|c| Reverse(c.ntp_hits));
-    let top = busiest
-        .into_iter()
-        .take(TOP)
+    let lan = busiest.iter().filter(|c| local(&c.address)).take(TOP);
+    let internet = busiest.iter().filter(|c| !local(&c.address)).take(TOP);
+    let top = internet
+        .chain(lan)
         .map(|c| TopClient {
             address: match c.address {
                 Address::Ip(IpAddr::V4(ip)) => ip.to_string(),
@@ -115,6 +140,7 @@ fn count(clients: &[ClientAccess], window: u64) -> Count {
             ntp_drops: u64::from(c.ntp_drops),
             interval: c.ntp_interval.map(i64::from),
             last_ago: c.last_ntp_ago.map(u64::from),
+            local: local(&c.address),
         })
         .collect();
     Count {
@@ -124,6 +150,8 @@ fn count(clients: &[ClientAccess], window: u64) -> Count {
             ipv6: is(false),
             active,
             window,
+            local: on_lan.len() as u64,
+            local_active: on_lan.iter().filter(|c| is_active(c)).count() as u64,
         },
         top,
     }
@@ -164,9 +192,48 @@ mod tests {
                 ipv6: 1,
                 active: 2,
                 window: 300,
+                local: 0,
+                local_active: 0,
             }
         );
         let order: Vec<&str> = got.top.iter().map(|c| c.address.as_str()).collect();
         assert_eq!(order, ["192.0.2.2", "2001:db8::1", "192.0.2.1"]);
+    }
+
+    #[test]
+    fn tells_the_lan_from_the_internet() {
+        let lan = [
+            "10.0.20.150",
+            "192.168.1.2",
+            "172.16.0.1",
+            "100.64.0.9",
+            "fd12::1",
+            "fe80::1",
+        ];
+        let internet = [
+            "198.51.100.7",
+            "2a02:a469:614a:5::10",
+            "100.128.0.1",
+            "172.32.0.1",
+        ];
+        for a in lan {
+            assert!(local(&Address::Ip(a.parse().expect(a))), "{a}");
+        }
+        for a in internet {
+            assert!(!local(&Address::Ip(a.parse().expect(a))), "{a}");
+        }
+        // The internet's busiest first, then the LAN's, each by requests.
+        let clients = [
+            client(IpAddr::from([10, 0, 0, 2]), 900, Some(1)),
+            client(IpAddr::from([198, 51, 100, 1]), 5, Some(1)),
+        ];
+        let got = count(&clients, 300);
+        let order: Vec<(&str, bool)> = got
+            .top
+            .iter()
+            .map(|c| (c.address.as_str(), c.local))
+            .collect();
+        assert_eq!(order, [("198.51.100.1", false), ("10.0.0.2", true)]);
+        assert_eq!((got.counts.local, got.counts.local_active), (1, 1));
     }
 }

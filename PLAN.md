@@ -42,7 +42,7 @@ access, no start.
    | `selectdata` | it changes |
    | `sourcename` | once per new source |
    | `serverstats` | its NTP counters change and a minute has passed since the last row, or they go back (chronyd restarted); not for control requests alone, which our own polls change every time.  `server_stats`, from schema 11.  The Traffic page takes rates from the differences between rows, and requests to sources from `ntpdata`'s `total_transmitted`, already recorded |
-   | `clients` | every `CHRONYMOND_CLIENTS_INTERVAL`, 300 s: counts, `client_counts`, and the 25 busiest, `client_top`, replaced; never with reset.  From schema 12 |
+   | `clients` | every `CHRONYMOND_CLIENTS_INTERVAL`, 300 s: counts, `client_counts`, and the 25 busiest from the internet and on the LAN each, `client_top`, replaced; never with reset.  From schema 12; the LAN apart from 13 |
 
    The strip reads `tracking_report`, not the latest reference time:
    chronyd reports 0 while unsynchronized (`REF_GetReferenceParams`,
@@ -230,7 +230,10 @@ regression changed; `source_sample` 14,465; `tracking` 11,797,
 before its history was only updates; `ntp_sample` 1,965.  The
 database, the logs' backfill included, 138 MB.  Raw retention is
 affordable.  Every `selection` row is kept, not thinned, decided
-after measuring: about 7 MB a day there.
+after measuring: about 7 MB a day there.  On an SD card it adds up,
+so `CHRONYMOND_RETENTION_DAYS` can bound it: off by default, keeping
+everything as before; set, the measurement tables are pruned hourly by
+`at`, a few thousand rows a table at a time.
 
 ## Web
 

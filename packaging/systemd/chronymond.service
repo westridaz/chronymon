@@ -1,6 +1,6 @@
 [Unit]
 Description=Record chronyd's tracking and source statistics
-Documentation=https://github.com/charlieh0tel/chronymon
+Documentation=https://github.com/westridaz/chronymon
 # After chronyd, not requiring it: chronyd stopping is something this
 # records, not a reason to stop.
 After=chrony.service

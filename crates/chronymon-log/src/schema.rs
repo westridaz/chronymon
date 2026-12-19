@@ -14,7 +14,7 @@ use chronymon_control::report::ReferenceId;
 /// Bumped when the tables change shape, or what a column holds.  The
 /// daemon refuses a database of a later version rather than write into
 /// what it does not understand.
-pub const VERSION: i64 = 12;
+pub const VERSION: i64 = 13;
 
 /// The first schema with chronyd's log files' tables.  A database of
 /// schema 1 gains them, empty, on open: no migration but `TABLES`.
@@ -260,6 +260,47 @@ pub const SERVER_STATS: i64 = 11;
 /// `pool_score` and `gnss_constellation`.  An older database gains them, empty, on open: no
 /// migration but `TABLES`.
 pub const HEALTH: i64 = 12;
+
+/// The first schema with `client_counts`' and `client_top`'s `local`,
+/// LAN clients told from the internet's, `gnss_satellite` and
+/// `pool_monitor`.  Schema 12's two client tables gain their columns by
+/// [`CLIENTS_LOCAL`]; older ones are made with them.
+pub const SKY: i64 = 13;
+
+/// Schema 12's client tables' new columns: NULL in a row from before,
+/// when LAN and internet were counted together.
+pub(crate) const CLIENTS_LOCAL: &str = "
+    ALTER TABLE client_counts ADD COLUMN local INTEGER;
+    ALTER TABLE client_counts ADD COLUMN local_active INTEGER;
+    ALTER TABLE client_top ADD COLUMN local INTEGER NOT NULL DEFAULT 0;
+";
+
+/// The tables [`crate::writer::Batch::prune`] deletes old rows from:
+/// measurements, a row every poll or every few, by `at`.  Not the
+/// journal, the pool's scores, the reports or `meta`: few rows, and
+/// what tells what happened.
+pub(crate) const PRUNED: [&str; 16] = [
+    "tracking",
+    "source_sample",
+    "source_stats",
+    "ntp_sample",
+    "selection",
+    "log_tracking",
+    "log_measurement",
+    "log_statistics",
+    "refclock_sample",
+    "tempcomp_sample",
+    "gnss",
+    "gnss_constellation",
+    "gnss_satellite",
+    "server_stats",
+    "host_health",
+    "client_counts",
+];
+
+/// The `meta` key of the days of rows kept, as chronymond was last told;
+/// none or 0 keeps all.
+pub(crate) const RETENTION_DAYS: &str = "retention_days";
 
 /// The `meta` key of the address the NTP Pool knows this server by,
 /// whose score `pool_score` holds; none when not asked for.
@@ -685,21 +726,26 @@ pub(crate) const TABLES: &str = r"
 
     -- chronyd's client log (`clients`), counted every few minutes: its
     -- NTP clients, of them those over IPv4 and IPv6, and those whose
-    -- last request was within `window` seconds.  The log holds as many
-    -- clients as `clientloglimit` allows, the oldest dropped.
+    -- last request was within `window` seconds; and of each, those on
+    -- the LAN (a private, link-local, unique-local or shared address),
+    -- NULL before schema 13.  The log holds as many clients as
+    -- `clientloglimit` allows, the oldest dropped.
     CREATE TABLE IF NOT EXISTS client_counts (
-        at      INTEGER NOT NULL,
-        clients INTEGER NOT NULL,
-        ipv4    INTEGER NOT NULL,
-        ipv6    INTEGER NOT NULL,
-        active  INTEGER NOT NULL,
-        window  INTEGER NOT NULL
+        at           INTEGER NOT NULL,
+        clients      INTEGER NOT NULL,
+        ipv4         INTEGER NOT NULL,
+        ipv6         INTEGER NOT NULL,
+        active       INTEGER NOT NULL,
+        window       INTEGER NOT NULL,
+        local        INTEGER,
+        local_active INTEGER
     ) STRICT;
     CREATE INDEX IF NOT EXISTS client_counts_at ON client_counts(at);
 
     -- The busiest NTP clients as last counted, by requests, replaced at
-    -- each count.  `interval`, log2 seconds between requests, NULL
-    -- when chronyd cannot say; `last_ago`, seconds before `at`.
+    -- each count: as many on the LAN (`local` 1) as from the internet.
+    -- `interval`, log2 seconds between requests, NULL when chronyd
+    -- cannot say; `last_ago`, seconds before `at`.
     CREATE TABLE IF NOT EXISTS client_top (
         rank      INTEGER PRIMARY KEY,
         at        INTEGER NOT NULL,
@@ -707,7 +753,8 @@ pub(crate) const TABLES: &str = r"
         ntp_hits  INTEGER NOT NULL,
         ntp_drops INTEGER NOT NULL,
         interval  INTEGER,
-        last_ago  INTEGER
+        last_ago  INTEGER,
+        local     INTEGER NOT NULL DEFAULT 0
     ) STRICT;
 
     -- What gpsd's SKY says of each receiver's satellites, by
@@ -725,6 +772,39 @@ pub(crate) const TABLES: &str = r"
         snr_used_mean REAL
     ) STRICT;
     CREATE INDEX IF NOT EXISTS gnss_constellation_at ON gnss_constellation(at);
+
+    -- Each satellite gpsd's SKY lists, every few minutes: where it is
+    -- (azimuth and elevation, degrees, NULL when not known), its
+    -- signal-to-noise ratio, dB-Hz, NULL without one, and whether it is
+    -- used.  Its track across the sky shows where the antenna's view is
+    -- blocked.
+    CREATE TABLE IF NOT EXISTS gnss_satellite (
+        at            INTEGER NOT NULL,
+        device        TEXT    NOT NULL,
+        constellation TEXT    NOT NULL,
+        svid          INTEGER NOT NULL,
+        azimuth       REAL,
+        elevation     REAL,
+        snr           REAL,
+        used          INTEGER NOT NULL
+    ) STRICT;
+    CREATE INDEX IF NOT EXISTS gnss_satellite_at ON gnss_satellite(at);
+
+    -- The NTP Pool's monitors of this server as last fetched, replaced
+    -- each time: each one's status ('active', 'testing', 'candidate'),
+    -- score, mean round trip, ms, when it last scored, and the offset,
+    -- seconds, and round trip it last measured, NULL when not given.
+    CREATE TABLE IF NOT EXISTS pool_monitor (
+        id      INTEGER PRIMARY KEY,
+        name    TEXT    NOT NULL,
+        type    TEXT    NOT NULL,
+        status  TEXT    NOT NULL,
+        score   REAL,
+        avg_rtt REAL,
+        at      INTEGER,
+        offset  REAL,
+        rtt     REAL
+    ) STRICT;
 
     -- The NTP Pool's score of this server, as its scores API gives it
     -- (`/scores/IP/json`): a row per score, at the pool's time.

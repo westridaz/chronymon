@@ -27,6 +27,7 @@ use chronymon_log::schema::Trouble;
 use chronymon_log::writer::Batch;
 use chronymon_log::writer::Gnss;
 use chronymon_log::writer::GnssConstellation;
+use chronymon_log::writer::GnssSatellite;
 use jiff::Timestamp;
 use serde_json::Value;
 
@@ -65,6 +66,8 @@ const DOP_STEP: f64 = 0.1;
 /// flips the count, and the dilutions with it, every few seconds.  A
 /// change of fix mode or status is written at once.
 const SKY_EVERY: f64 = 60.0;
+/// How often each satellite's place and signal is written, seconds.
+const SATELLITES_EVERY: f64 = 300.0;
 
 /// What gpsd's own trouble, unreachable, is of: what the web view takes
 /// the owner of a `gpsd_` event's span to be.
@@ -122,6 +125,7 @@ enum Message {
         device: String,
         sky: Sky,
         constellations: Vec<GnssConstellation>,
+        satellites: Vec<GnssSatellite>,
     },
 }
 
@@ -160,6 +164,26 @@ fn constellation(satellite: &Value) -> &'static str {
         301..=336 => "Galileo",
         _ => "other",
     }
+}
+
+/// A SKY's satellites each: its constellation, number (`svid`, or the
+/// PRN without one), place and signal.
+fn satellites(list: &[Value]) -> Vec<GnssSatellite> {
+    list.iter()
+        .filter_map(|s| {
+            Some(GnssSatellite {
+                constellation: constellation(s).to_owned(),
+                svid: s
+                    .get("svid")
+                    .and_then(Value::as_i64)
+                    .or_else(|| s.get("PRN").and_then(Value::as_i64))?,
+                azimuth: s.get("az").and_then(Value::as_f64),
+                elevation: s.get("el").and_then(Value::as_f64),
+                snr: s.get("ss").and_then(Value::as_f64).filter(|ss| *ss > 0.0),
+                used: s.get("used").and_then(Value::as_bool) == Some(true),
+            })
+        })
+        .collect()
 }
 
 /// A SKY's satellites by constellation, in [`CONSTELLATIONS`]' order.
@@ -236,6 +260,9 @@ fn message(line: &str) -> Option<Message> {
                 constellations: satellites
                     .map(|list| constellations(list))
                     .unwrap_or_default(),
+                satellites: satellites
+                    .map(|list| self::satellites(list))
+                    .unwrap_or_default(),
                 sky: Sky {
                     used: integer("uSat").or_else(|| counted(true)),
                     seen: integer("nSat").or_else(|| counted(false)),
@@ -290,6 +317,10 @@ struct Device {
     constellations: Vec<GnssConstellation>,
     /// When they were last written, in seconds.
     constellations_at: Option<f64>,
+    /// Its satellites each, as its last SKY listed them, and when last
+    /// written.
+    satellites: Vec<GnssSatellite>,
+    satellites_at: Option<f64>,
     /// When its last TPV came, in seconds.
     tpv_at: f64,
     /// The row last written, and when, in seconds.
@@ -426,6 +457,15 @@ impl Gpsd {
                 batch.gnss_constellations(at, name, &device.constellations)?;
                 device.constellations_at = Some(now);
             }
+            // A track across the sky needs no finer than this.
+            if !device.satellites.is_empty()
+                && device
+                    .satellites_at
+                    .is_none_or(|written| now - written >= SATELLITES_EVERY)
+            {
+                batch.gnss_satellites(at, name, &device.satellites)?;
+                device.satellites_at = Some(now);
+            }
         }
         Ok(())
     }
@@ -489,10 +529,12 @@ impl Gpsd {
                 device,
                 sky,
                 constellations,
+                satellites,
             } => {
                 let device = self.devices.entry(device).or_default();
                 device.sky = sky;
                 device.constellations = constellations;
+                device.satellites = satellites;
             }
         }
         journal
@@ -527,6 +569,24 @@ mod tests {
             message(SKY),
             Some(Message::Sky {
                 device: ACM.to_owned(),
+                satellites: vec![
+                    GnssSatellite {
+                        constellation: "GPS".to_owned(),
+                        svid: 5,
+                        azimuth: None,
+                        elevation: None,
+                        snr: None,
+                        used: true,
+                    },
+                    GnssSatellite {
+                        constellation: "GPS".to_owned(),
+                        svid: 12,
+                        azimuth: None,
+                        elevation: None,
+                        snr: None,
+                        used: false,
+                    },
+                ],
                 constellations: vec![GnssConstellation {
                     name: "GPS".to_owned(),
                     seen: 2,
@@ -698,6 +758,7 @@ mod tests {
                 device,
                 sky,
                 constellations,
+                satellites,
             }) = message(SKY)
             else {
                 panic!("a SKY");
@@ -705,6 +766,7 @@ mod tests {
             Message::Sky {
                 device,
                 constellations,
+                satellites,
                 sky: Sky {
                     used: Some(10),
                     ..sky

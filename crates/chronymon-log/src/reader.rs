@@ -50,6 +50,7 @@ use crate::schema::CHRONY_CONFIG_ERROR;
 use crate::schema::COMMIT_INTERVAL;
 use crate::schema::POOL_ADDRESS;
 use crate::schema::REFCLOCK_LOCKS;
+use crate::schema::RETENTION_DAYS;
 use crate::schema::RefclockLock;
 use crate::schema::TEMPCOMP;
 use crate::schema::TEMPCOMP_SINCE;
@@ -788,6 +789,10 @@ pub struct ClientCountsRow {
     /// Clients whose last request was within `window` seconds.
     pub active: i64,
     pub window: i64,
+    /// Of `clients` and of `active`, those on the LAN; `None` before
+    /// schema 13.
+    pub local: Option<i64>,
+    pub local_active: Option<i64>,
 }
 
 /// One row of `client_top`, by rank.
@@ -802,6 +807,64 @@ pub struct TopClientRow {
     pub interval: Option<i64>,
     /// Seconds since its last request, as of `at`.
     pub last_ago: Option<i64>,
+    /// Whether it is on the LAN.
+    pub local: bool,
+}
+
+/// One satellite at one time, from `gnss_satellite`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SatelliteRow {
+    /// Unix nanoseconds.
+    pub at: i64,
+    pub device: String,
+    pub constellation: String,
+    pub svid: i64,
+    /// Degrees.
+    pub azimuth: Option<f64>,
+    pub elevation: Option<f64>,
+    /// dB-Hz.
+    pub snr: Option<f64>,
+    pub used: bool,
+}
+
+/// One of the NTP Pool's monitors, from `pool_monitor`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PoolMonitorRow {
+    pub id: i64,
+    pub name: String,
+    pub kind: String,
+    pub status: String,
+    pub score: Option<f64>,
+    /// ms.
+    pub avg_rtt: Option<f64>,
+    /// Unix nanoseconds.
+    pub at: Option<i64>,
+    /// Seconds.
+    pub offset: Option<f64>,
+    /// ms.
+    pub rtt: Option<f64>,
+}
+
+/// What chronyd's clock was synchronized to at one update, from
+/// `tracking`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SyncState {
+    /// Unix nanoseconds.
+    pub at: i64,
+    pub stratum: i64,
+    /// Whether chronyd was synchronized: a reference time, and a leap
+    /// status other than unsynchronized.
+    pub synchronized: bool,
+}
+
+/// The database file as SQLite reports it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DatabaseSize {
+    /// Bytes in use and free, of the main file.
+    pub bytes: i64,
+    pub free_bytes: i64,
+    /// The oldest measurement, unix nanoseconds: `tracking`'s first row.
+    pub oldest: Option<i64>,
 }
 
 /// A receiver's latest fix and satellites, from `gnss`.
@@ -873,7 +936,7 @@ fn host_health_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<HostHealthRow> {
     })
 }
 
-const CLIENT_COUNTS: &str = "at, clients, ipv4, ipv6, active, window";
+const CLIENT_COUNTS: &str = "at, clients, ipv4, ipv6, active, window, local, local_active";
 
 fn client_counts_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<ClientCountsRow> {
     Ok(ClientCountsRow {
@@ -883,6 +946,8 @@ fn client_counts_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<ClientCountsRo
         ipv6: row.get(3)?,
         active: row.get(4)?,
         window: row.get(5)?,
+        local: row.get(6)?,
+        local_active: row.get(7)?,
     })
 }
 
@@ -2230,7 +2295,7 @@ impl Reader {
             return Ok(Vec::new());
         }
         let mut statement = self.connection.prepare(
-            "SELECT at, address, ntp_hits, ntp_drops, interval, last_ago FROM client_top
+            "SELECT at, address, ntp_hits, ntp_drops, interval, last_ago, local FROM client_top
              ORDER BY rank",
         )?;
         Ok(statement
@@ -2242,6 +2307,7 @@ impl Reader {
                     ntp_drops: row.get(3)?,
                     interval: row.get(4)?,
                     last_ago: row.get(5)?,
+                    local: row.get(6)?,
                 })
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?)
@@ -2328,6 +2394,107 @@ impl Reader {
                 })
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+
+    /// Each receiver's satellites from `from` to `to`, unix seconds, by
+    /// time; the newest time's are where they are now.
+    pub fn satellites(&self, from: f64, to: f64) -> Result<Vec<SatelliteRow>> {
+        self.rows_between(
+            "gnss_satellite",
+            "at, device, constellation, svid, azimuth, elevation, snr, used",
+            (from, to),
+            false,
+            |row| {
+                Ok(SatelliteRow {
+                    at: row.get(0)?,
+                    device: row.get(1)?,
+                    constellation: row.get(2)?,
+                    svid: row.get(3)?,
+                    azimuth: row.get(4)?,
+                    elevation: row.get(5)?,
+                    snr: row.get(6)?,
+                    used: row.get(7)?,
+                })
+            },
+        )
+    }
+
+    /// The NTP Pool's monitors as last fetched, best score first.
+    pub fn pool_monitors(&self) -> Result<Vec<PoolMonitorRow>> {
+        if !self.has_table("pool_monitor")? {
+            return Ok(Vec::new());
+        }
+        let mut statement = self.connection.prepare(
+            "SELECT id, name, type, status, score, avg_rtt, at, offset, rtt FROM pool_monitor
+             ORDER BY type DESC, status, score DESC, name",
+        )?;
+        Ok(statement
+            .query_map([], |row| {
+                Ok(PoolMonitorRow {
+                    id: row.get(0)?,
+                    name: row.get(1)?,
+                    kind: row.get(2)?,
+                    status: row.get(3)?,
+                    score: row.get(4)?,
+                    avg_rtt: row.get(5)?,
+                    at: row.get(6)?,
+                    offset: row.get(7)?,
+                    rtt: row.get(8)?,
+                })
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+
+    /// What chronyd was synchronized to at each update from `from` to
+    /// `to`, unix seconds, the last before ahead of them.
+    pub fn sync_states(&self, from: f64, to: f64) -> Result<Vec<SyncState>> {
+        self.rows_between(
+            "tracking",
+            "at, stratum, reference_time, leap",
+            (from, to),
+            true,
+            |row| {
+                let reference_time: i64 = row.get(2)?;
+                let leap: String = row.get(3)?;
+                Ok(SyncState {
+                    at: row.get(0)?,
+                    stratum: row.get(1)?,
+                    synchronized: reference_time != 0 && leap != "unsynchronized",
+                })
+            },
+        )
+    }
+
+    /// How many days of measurements chronymond keeps, as last told;
+    /// `None` or 0 keeps all.
+    pub fn retention_days(&self) -> Result<Option<u64>> {
+        Ok(self
+            .meta(RETENTION_DAYS)?
+            .and_then(|days| days.parse().ok()))
+    }
+
+    /// The database's size, and how far back it goes.
+    pub fn database_size(&self) -> Result<DatabaseSize> {
+        let pragma = |name: &str| -> Result<i64> {
+            Ok(self
+                .connection
+                .query_row(&format!("PRAGMA {name}"), [], |row| row.get(0))?)
+        };
+        let page = pragma("page_size")?;
+        let oldest = if self.has_table("tracking")? {
+            self.connection
+                .query_row("SELECT at FROM tracking ORDER BY at LIMIT 1", [], |row| {
+                    row.get(0)
+                })
+                .optional()?
+        } else {
+            None
+        };
+        Ok(DatabaseSize {
+            bytes: pragma("page_count")? * page,
+            free_bytes: pragma("freelist_count")? * page,
+            oldest,
+        })
     }
 
     /// The NTP Pool's scores from `from` to `to`, unix seconds.

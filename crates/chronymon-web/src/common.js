@@ -698,19 +698,18 @@ function content(spec) {
 
 // ------------------------------------------------------------ colophon
 
-// Whose this is, under what license, and where its source and issues
-// are, from the server's own package metadata.  Left empty if the server cannot say.
+// Whose this is and under what license, from the server's own package
+// metadata, and what it is based on.  Left empty if the server cannot
+// say.
 async function colophon() {
   const about = await getJson("/api/about");
   if (about.error || !$("colophon")) return;
-  const link = (href, text) => `<a href="${esc(href)}">${esc(text)}</a>`;
   $("colophon").innerHTML = [
     `© ${esc(about.copyright)}`,
+    "based on chronymon",
     esc(about.license),
     `chronymon-web ${esc(about.version)}`,
     esc(about.database),
-    link(about.repository, "github"),
-    link(`${about.repository}/issues`, "issues"),
   ].join(" · ");
 }
 

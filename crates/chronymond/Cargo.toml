@@ -33,8 +33,8 @@ rusqlite = { version = "0.44.0", features = ["bundled"] }
 # deb-workflows' rust-build-deb (packages: chronymond).
 [package.metadata.deb]
 name = "chronymon"
-maintainer = "Christopher Hoover <ch@murgatroid.com>"
-copyright = "2026, Christopher Hoover"
+maintainer = "Fournine"
+copyright = "2026, Christopher Hoover; 2026, Fournine"
 extended-description = """\
 A daemon that records chronyd's tracking, its sources' samples and \
 statistics, and what happens to chronyd and the host -- restarts, \

@@ -63,8 +63,10 @@ use chronymon_log::writer::ChronydState;
 use chronymon_log::writer::ClientCounts;
 use chronymon_log::writer::Gnss;
 use chronymon_log::writer::GnssConstellation;
+use chronymon_log::writer::GnssSatellite;
 use chronymon_log::writer::HostHealth;
 use chronymon_log::writer::Log;
+use chronymon_log::writer::PoolMonitor;
 use chronymon_log::writer::PoolScore;
 use chronymon_log::writer::TopClient;
 use jiff::Timestamp;
@@ -116,6 +118,7 @@ const SERVED_DROPPED: f64 = 0.004;
 const HEALTH_EVERY: i64 = 64;
 const CLIENTS_EVERY: i64 = 320;
 const POOL_EVERY: i64 = 960;
+const SATELLITES_EVERY: i64 = 320;
 const POOL_ADDRESS: &str = "2001:db8::123";
 /// Seconds between clock updates, and between each server's samples.
 const UPDATE_EVERY: i64 = 16;
@@ -621,6 +624,46 @@ fn main() -> Result<(), Box<dyn Error>> {
                 ];
                 batch.gnss_constellations(at(second).expect("in range"), GNSS_DEVICE, &sky)?;
             }
+            if recording && (second - start) % SATELLITES_EVERY == 0 {
+                // Satellites on slow circles across the sky, their signal
+                // weaker low down and blocked to the north-east, as an
+                // antenna by a wall would see them.
+                let hours = (second - start) as f64 / 3600.0;
+                let satellites: Vec<GnssSatellite> = (0..22_i64)
+                    .filter_map(|n| {
+                        let (name, svid) = match n % 4 {
+                            0 => ("GPS", 2 + n),
+                            1 => ("Galileo", 3 + n),
+                            2 => ("GLONASS", 1 + n),
+                            _ => ("BeiDou", 5 + n),
+                        };
+                        let phase = n as f64 * 1.7 + hours * TAU / 12.0 * (0.8 + 0.02 * n as f64);
+                        let elevation = 75.0 * phase.sin();
+                        if elevation < 0.0 {
+                            return None;
+                        }
+                        // An arc: across about 120 degrees of azimuth as it
+                        // rises and sets.
+                        let pass = phase.rem_euclid(TAU) / std::f64::consts::PI;
+                        let azimuth = (n as f64 * 47.0 + 120.0 * pass).rem_euclid(360.0);
+                        let blocked = (20.0..80.0).contains(&azimuth) && elevation < 40.0;
+                        let snr = if blocked {
+                            None
+                        } else {
+                            Some((22.0 + elevation * 0.3 + noise.normal(1.5)).round())
+                        };
+                        Some(GnssSatellite {
+                            constellation: name.to_owned(),
+                            svid,
+                            azimuth: Some(azimuth.round()),
+                            elevation: Some(elevation.round()),
+                            snr,
+                            used: snr.is_some_and(|s| s > 28.0),
+                        })
+                    })
+                    .collect();
+                batch.gnss_satellites(at(second).expect("in range"), GNSS_DEVICE, &satellites)?;
+            }
             if recording && (second - start) % CLIENTS_EVERY == 0 {
                 let phase = (second as f64 % DAY) / DAY * TAU;
                 let active = (900.0 + 500.0 * (phase - 1.2).sin() + noise.normal(30.0)) as u64;
@@ -635,6 +678,7 @@ fn main() -> Result<(), Box<dyn Error>> {
                         ntp_drops: if n == 0 { 212 } else { 0 },
                         interval: Some(if n < 2 { 4 } else { 6 }),
                         last_ago: Some(n * 3 + 1),
+                        local: n % 2 == 1,
                     })
                     .collect();
                 batch.clients(
@@ -645,6 +689,8 @@ fn main() -> Result<(), Box<dyn Error>> {
                         ipv6: 1_230,
                         active,
                         window: CLIENTS_EVERY as u64,
+                        local: 35,
+                        local_active: 33,
                     },
                     &top,
                 )?;
@@ -658,6 +704,41 @@ fn main() -> Result<(), Box<dyn Error>> {
                 } else {
                     20.0 - noise.normal(0.05).abs()
                 };
+                batch.pool_monitors(&[
+                    PoolMonitor {
+                        id: 24,
+                        name: "recentmedian".to_owned(),
+                        kind: "score".to_owned(),
+                        status: "active".to_owned(),
+                        score: Some(score),
+                        avg_rtt: None,
+                        at: at(second).ok(),
+                        offset: None,
+                        rtt: None,
+                    },
+                    PoolMonitor {
+                        id: 85,
+                        name: "deksf1-1a6a7hp".to_owned(),
+                        kind: "monitor".to_owned(),
+                        status: "active".to_owned(),
+                        score: Some(score),
+                        avg_rtt: Some(11.3),
+                        at: at(second).ok(),
+                        offset: Some(0.000_002_5),
+                        rtt: Some(11.2),
+                    },
+                    PoolMonitor {
+                        id: 517,
+                        name: "uslax1-2b9c".to_owned(),
+                        kind: "monitor".to_owned(),
+                        status: "testing".to_owned(),
+                        score: Some(19.2),
+                        avg_rtt: Some(152.4),
+                        at: at(second).ok(),
+                        offset: Some(-0.000_31),
+                        rtt: Some(150.9),
+                    },
+                ])?;
                 batch.pool_scores(
                     POOL_ADDRESS,
                     &[PoolScore {

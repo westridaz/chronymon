@@ -108,7 +108,11 @@ them, and the page shows received and dropped alone.
 Every `CHRONYMOND_CLIENTS_INTERVAL` seconds, 300 by default, chronymond
 reads chronyd's client log (`clients`, read-only: its counters are
 never reset) and records how many NTP clients it holds, over IPv4 and
-IPv6, how many asked within the interval, and the 25 busiest.  The log
+IPv6, how many asked within the interval, and the 25 busiest from
+the internet and the 25 busiest on the LAN apart: a private (RFC
+1918), shared (RFC 6598), link-local, loopback or unique-local
+address is the LAN's.  Apart, because the LAN's clients, asking every
+few seconds, would otherwise fill the list.  The log
 holds as many clients as `clientloglimit` allows, the oldest dropped,
 so on a busy server it is the recent clients, not all of them.  The
 Traffic page shows them.  Over UDP chronyd refuses `clients`, and
@@ -123,10 +127,28 @@ The Health page shows the host and its receivers:
   satellites used and seen, by constellation (gpsd's `gnssid`, or for
   an NMEA receiver without one, its PRN ranges), and their mean
   signal-to-noise ratio in dB-Hz, a row a minute.
+- **The sky**: every 5 minutes, each satellite's azimuth, elevation,
+  signal and use, from gpsd's SKY.  A sky plot draws where each is now,
+  brighter for a stronger signal, and its tracks over the range: where
+  they are faint or missing, the antenna's view is blocked.  Bars give
+  each satellite's signal.
 - **The NTP Pool's score**, with `CHRONYMOND_POOL_ADDRESS` set to the
   address the pool knows this server by: fetched from
   `www.ntppool.org/scores/ADDRESS/json` every 15 minutes, on a thread
-  of its own so a slow site never holds up a poll.
+  of its own so a slow site never holds up a poll; and each of the
+  pool's monitors, its status, score, round trip and the offset it last
+  measured (`?monitor=*`).
+- **Availability**: the share of the range chronyd was synchronized,
+  and at stratum 1, from its tracking rows; a gap of more than five
+  minutes between rows, chronymond or chronyd down, is left out rather
+  than counted either way.
+- **The database**: its size, its free pages, how far back it goes and
+  how many days are kept (`CHRONYMOND_RETENTION_DAYS`).  With a number
+  of days set, chronymond deletes older measurements hourly, a few
+  thousand rows from each table at a time; the journal, the pool's
+  scores and the reports are kept.  SQLite reuses the freed pages
+  before the file grows, so the file stops growing but does not shrink
+  without a `VACUUM`.
 - **The host**: its CPU's temperature (thermal zone 0), load, memory
   used, and bytes received and sent on every interface but loopback,
   read from /sys and /proc once a minute.
