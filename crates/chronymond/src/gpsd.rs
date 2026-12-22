@@ -418,11 +418,43 @@ pub(crate) struct Gpsd {
     /// Whether gpsd is connected, as journaled; none before it is known.
     up: Option<bool>,
     devices: HashMap<String, Device>,
+    /// The receivers' place as configured, for one whose TPVs give none,
+    /// as a timing receiver's in its fixed-position mode may not.
+    place: Option<Place>,
+}
+
+/// A place in whole degrees, latitude and longitude, given as
+/// `LATITUDE,LONGITUDE` in degrees, north and east positive, and
+/// rounded: where on the globe, not where the house is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Place(i64, i64);
+
+impl FromStr for Place {
+    type Err = String;
+
+    fn from_str(text: &str) -> Result<Self, Self::Err> {
+        let bad = || format!("{text:?} is not LATITUDE,LONGITUDE in degrees, such as 52.4,4.9");
+        let (lat, lon) = text.split_once(',').ok_or_else(bad)?;
+        let degrees = |word: &str, most: f64| {
+            word.trim()
+                .parse::<f64>()
+                .ok()
+                .filter(|d| d.abs() <= most)
+                .ok_or_else(bad)
+        };
+        let (lat, lon) = (degrees(lat, 90.0)?, degrees(lon, 180.0)?);
+        #[expect(
+            clippy::cast_possible_truncation,
+            reason = "rounded degrees, within +-180"
+        )]
+        Ok(Self(lat.round() as i64, lon.round() as i64))
+    }
 }
 
 impl Gpsd {
-    /// Watch gpsd at `address`.
-    pub(crate) fn start(address: &Address) -> io::Result<Self> {
+    /// Watch gpsd at `address`; `place` is the receivers' place for any
+    /// whose TPVs give none.
+    pub(crate) fn start(address: &Address, place: Option<Place>) -> io::Result<Self> {
         let (send, messages) = mpsc::channel();
         let address = address.0.clone();
         thread::Builder::new()
@@ -432,6 +464,7 @@ impl Gpsd {
             messages,
             up: None,
             devices: HashMap::new(),
+            place,
         })
     }
 
@@ -461,6 +494,7 @@ impl Gpsd {
             eprintln!("chronymond: {}: {detail}", kind.name());
             batch.event(at, kind, None, Some(&detail))?;
         }
+        let configured = self.place.map(|Place(lat, lon)| (lat, lon));
         for (name, device) in &mut self.devices {
             let Some(row) = device.row() else {
                 continue;
@@ -484,11 +518,12 @@ impl Gpsd {
                 batch.gnss_constellations(at, name, &device.constellations)?;
                 device.constellations_at = Some(now);
             }
-            if device.place.is_some() && device.place != device.place_written {
-                if let Some((lat, lon)) = device.place {
+            let place = device.place.or(configured);
+            if place.is_some() && place != device.place_written {
+                if let Some((lat, lon)) = place {
                     batch.receiver_place(name, lat, lon)?;
                 }
-                device.place_written = device.place;
+                device.place_written = place;
             }
             // A track across the sky needs no finer than this.
             if !device.satellites.is_empty()
@@ -598,6 +633,14 @@ mod tests {
             status,
             place: None,
         }
+    }
+
+    #[test]
+    fn parses_a_configured_place() {
+        assert_eq!("52.37,4.9".parse(), Ok(Place(52, 5)));
+        assert_eq!(" -33.9 , -151.2 ".parse(), Ok(Place(-34, -151)));
+        assert!("91,0".parse::<Place>().is_err());
+        assert!("52".parse::<Place>().is_err());
     }
 
     #[test]
@@ -743,6 +786,7 @@ mod tests {
             messages,
             up: None,
             devices: HashMap::new(),
+            place: None,
         };
         (gpsd, send)
     }

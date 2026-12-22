@@ -35,6 +35,7 @@ use crate::collect::Collector;
 use crate::config::ConfigSource;
 use crate::gpsd::Address as GpsdAddress;
 use crate::gpsd::Gpsd;
+use crate::gpsd::Place as GpsdPlace;
 use crate::health::Health;
 use crate::ingest::Ingest;
 use crate::lifecycle::Host;
@@ -150,6 +151,12 @@ struct Cli {
     /// default, and nothing is fetched.
     #[arg(long, env = "CHRONYMOND_POOL_ADDRESS")]
     pool_address: Option<IpAddr>,
+
+    /// The GPS receiver's place, `LATITUDE,LONGITUDE` in degrees, for
+    /// the GPS page's orbits when gpsd's TPVs give none.  Kept rounded
+    /// to whole degrees.  None by default.
+    #[arg(long, env = "CHRONYMOND_RECEIVER_PLACE")]
+    receiver_place: Option<GpsdPlace>,
 
     /// Days of measurements kept: older rows are deleted hourly, a
     /// little at a time.  The journal, the pool's scores and the reports
@@ -507,7 +514,7 @@ fn run(cli: &Cli) -> Result<()> {
     let gpsd = match &cli.gpsd {
         Some(address) => {
             eprintln!("chronymond: watching gpsd at {address}");
-            Some(Gpsd::start(address).context("starting the gpsd thread")?)
+            Some(Gpsd::start(address, cli.receiver_place).context("starting the gpsd thread")?)
         }
         None => None,
     };

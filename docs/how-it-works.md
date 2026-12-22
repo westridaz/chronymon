@@ -122,25 +122,29 @@ nothing is counted.
 
 The GPS page shows gpsd's receiver (`CHRONYMOND_GPSD`):
 
-- **Orbits**: the Earth, the receiver on it, and each satellite in
-  view where it is in space, the satellites in use joined to the
-  receiver and their orbits drawn.  gpsd gives a satellite's azimuth
+- **3D orbital view**: the Earth at night, the receiver on it, and
+  each satellite in view where it is in space, the satellites in use
+  glowing, each with its last ten minutes as a trail and its orbit
+  drawn faint; the Earth turns slowly.  gpsd gives a satellite's azimuth
   and elevation, not its place; each constellation flies at a known
   height (GPS 26,560 km from the Earth's center, Galileo 29,600,
   GLONASS 25,510, BeiDou's medium orbits 27,906, SBAS, QZSS and
   BeiDou's geosynchronous ones 42,164), so it is where the line from
   the antenna that way meets that sphere.  Its place ten minutes
-  earlier gives its orbit's plane.  The receiver's place is recorded
+  earlier gives its orbit's plane and its trail.  The receiver's place is recorded
   only to the nearest whole degree, about 100 km, from TPV's latitude
   and longitude, so a page open to the internet never shows where the
-  antenna is; the view is right to about that.  Heights are drawn
-  squeezed.  three.js and the night-side Earth come from
+  antenna is; the view is right to about that.  A timing receiver in
+  its fixed-position mode may send no latitude and longitude; then
+  `CHRONYMOND_RECEIVER_PLACE` (`LATITUDE,LONGITUDE`) gives the place,
+  rounded the same way, and without either the view says so.  Heights are drawn
+  squeezed.  globe.gl and the night-side Earth come from
   cdn.jsdelivr.net; without them, or WebGL, the view says so.
 - **The sky**: every minute, each satellite's azimuth, elevation,
-  signal and use, from gpsd's SKY.  A sky plot draws where each is now,
-  colored by constellation, bright for the satellites in use, and its
-  tracks over the range: where they are missing, the antenna's view is
-  blocked.  A card per satellite gives its signal.
+  signal and use, from gpsd's SKY.  The sky view draws where each is now,
+  colored by constellation, glowing for the satellites in use, and on
+  request its tracks over the range: where they are missing, the
+  antenna's view is blocked.  A card per satellite gives its signal.
 - **The receiver**: its fix (a timing receiver's surveyed-in position
   is a time fix), its satellites used and seen, by constellation
   (gpsd's `gnssid`, or for an NMEA receiver without one, its PRN

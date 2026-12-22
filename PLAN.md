@@ -587,7 +587,7 @@ directly.  In this order, each its own change:
    apu-0 the pulse goes to the NIC's pin, not to gpsd, which so has
    none to report.  TPV's latitude and longitude are kept rounded to
    whole degrees, in `meta` (`receiver_place`), written when they
-   change: enough to draw the satellites in their orbits on the GPS
+   change, or `--receiver-place`'s when TPVs give none: enough to draw the satellites in their orbits on the GPS
    page, too coarse to say where the antenna is, as a dashboard open to
    the internet would otherwise.  SKY's satellites each, in
    `gnss_satellite`, at most once a minute: a track across the sky,

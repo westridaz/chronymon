@@ -46,6 +46,12 @@
 # with -n, as it does for chronyd.  None by default.
 #CHRONYMOND_GPSD=localhost
 
+# The GPS receiver's place, LATITUDE,LONGITUDE in degrees, north and
+# east positive, for the GPS page's orbits when gpsd's TPVs give none,
+# as a timing receiver's in its fixed-position mode may not.  Kept
+# rounded to whole degrees.  None by default.
+#CHRONYMOND_RECEIVER_PLACE=52.4,4.9
+
 # Seconds between counts of chronyd's client log (`clients`): its NTP
 # clients, by IP version, those active within as long, and the
 # busiest, on the Traffic page.  0 counts none.

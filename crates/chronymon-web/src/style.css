@@ -281,22 +281,38 @@ dialog#fit-dialog::backdrop { background: rgb(0 0 0 / 0.6); }
 pre.tempcomp { margin: 0; overflow-x: auto; padding: 10px 84px 10px 12px; background: var(--bg);
                border: 1px solid var(--line); border-radius: 6px; line-height: 1.5; }
 
-/* GPS: the orbits beside the sky, a card per satellite. */
-.gps-views { display: grid; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); gap: 24px; align-items: start; }
+/* GPS: the orbits beside the sky, a card per satellite, after the
+   NTP1 dashboard: near-black boxes, glowing marks for what is in use. */
+.gps-views { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 16px; align-items: start; }
 @media (max-width: 900px) { .gps-views { grid-template-columns: minmax(0, 1fr); } }
-.gps-views h2 .muted { font-weight: normal; font-size: 13px; margin-left: 8px; }
-.gps-views svg { width: 100%; max-width: 420px; height: auto; display: block; margin: 0 auto; }
-.globe { min-height: 320px; border-radius: 8px; background: radial-gradient(circle at 50% 45%, #182235, var(--bg) 70%);
-         overflow: hidden; cursor: grab; touch-action: none; }
+.gps-views h2 { display: flex; align-items: center; gap: 6px; }
+.live-word { color: var(--ok); font-weight: normal; background: none; padding: 0; }
+.gps-box { background: #05090c; border: 1px solid #1f3a44; border-radius: 4px; height: clamp(320px, 30vw, 520px); }
+#sky { display: flex; justify-content: center; align-items: center; }
+#sky svg { height: 100%; width: auto; max-width: 100%; display: block; }
+.globe { overflow: hidden; cursor: grab; touch-action: none; }
 .globe:active { cursor: grabbing; }
 .globe p { padding: 16px; }
-.legend { display: flex; flex-wrap: wrap; gap: 6px 18px; margin-top: 12px; font-size: 13px; }
-.legend .dot { display: inline-block; width: 10px; height: 10px; border-radius: 50%; margin-right: 6px; vertical-align: -1px; }
-.sat-cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(92px, 1fr)); gap: 8px; }
-.sat-card { display: flex; flex-direction: column; gap: 6px; padding: 8px 10px; border-radius: 6px;
-            border: 1px solid color-mix(in srgb, var(--c) 35%, transparent); background: var(--bg); opacity: 0.55; }
-.sat-card.used { opacity: 1; border-color: var(--c); background: color-mix(in srgb, var(--c) 10%, var(--bg)); }
-.sat-name { font-weight: 600; color: var(--c); }
-.sat-meter { height: 4px; border-radius: 2px; background: var(--line); overflow: hidden; }
-.sat-meter span { display: block; height: 100%; background: var(--c); border-radius: 2px; }
-.sat-snr { font-size: 12px; color: var(--dim); font-variant-numeric: tabular-nums; }
+.globe-note { padding: 16px; border: 1px dashed var(--line); border-radius: 4px; color: var(--dim); }
+.orbit-dot { width: 6px; height: 6px; margin: -3px 0 0 -3px; border-radius: 50%; background: var(--c);
+             opacity: 0.45; pointer-events: auto; }
+.orbit-dot.used { width: 8px; height: 8px; margin: -4px 0 0 -4px; opacity: 1;
+                  box-shadow: 0 0 6px 2px color-mix(in srgb, var(--c) 70%, transparent); }
+.orbit-dot.receiver { width: 8px; height: 8px; margin: -4px 0 0 -4px; opacity: 1; border: 1px solid #fff;
+                      box-shadow: 0 0 8px 3px color-mix(in srgb, var(--c) 60%, transparent); }
+.tracks-toggle { margin-left: auto; font-size: 11px; font-weight: normal; color: var(--dim); text-transform: none;
+                 letter-spacing: 0; display: flex; align-items: center; gap: 4px; }
+.legend { margin-top: 8px; font-size: 11px; color: var(--dim); }
+.legend-note { margin-top: 2px; font-size: 11px; color: var(--dim); }
+#cards-legend { margin: 0 0 8px; }
+.sat-cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(68px, 1fr)); gap: 6px; }
+.sat-card { display: flex; flex-direction: column; align-items: center; gap: 4px; padding: 5px 6px 4px;
+            border-radius: 2px; background: #05090c; border: 1px solid color-mix(in srgb, var(--c) 35%, transparent);
+            opacity: 0.6; }
+.sat-card.used { opacity: 1; border-color: var(--c); box-shadow: 0 0 6px color-mix(in srgb, var(--c) 45%, transparent); }
+.sat-name { font-size: 10px; color: color-mix(in srgb, var(--c) 70%, var(--dim)); }
+.sat-card.used .sat-name { color: var(--c); font-weight: 700; }
+.sat-meter { align-self: stretch; height: 2px; background: transparent; }
+.sat-meter span { display: block; height: 100%; background: var(--c); border-radius: 1px; }
+.sat-snr { font-size: 10px; color: var(--dim); font-variant-numeric: tabular-nums; }
+.sat-card.used .sat-snr { color: var(--text); font-weight: 700; }

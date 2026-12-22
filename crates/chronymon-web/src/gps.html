@@ -34,26 +34,31 @@
 <div class="panel" id="views-panel">
   <div class="gps-views">
     <section>
-      <h2>Orbits <span class="muted" id="counts"></span></h2>
-      <div id="globe" class="globe"></div>
-      <p class="muted">Drag to turn, scroll to zoom.  Each satellite where it is in its orbit, from the
-        receiver's place to the nearest degree; heights drawn squeezed.  Lines join the receiver to
-        the satellites in use.</p>
+      <h2>3D orbital view <span class="live-word">(live)</span></h2>
+      <div id="globe" class="globe gps-box"></div>
+      <p class="globe-note" id="globe-note" hidden>The receiver's place is not known, so its satellites cannot be
+        placed in their orbits: gpsd's TPVs give no latitude and longitude, as a timing receiver's in its
+        fixed-position mode may not.  Set <code>CHRONYMOND_RECEIVER_PLACE=LATITUDE,LONGITUDE</code> in
+        /etc/default/chronymond (kept to the nearest whole degree) and restart chronymond.</p>
+      <div class="legend" id="globe-legend"></div>
+      <div class="legend-note" id="counts"></div>
     </section>
     <section>
-      <h2>Sky</h2>
-      <div id="sky"></div>
-      <p class="muted">Seen from the antenna, north up, the horizon the outer ring.  Bright: in use;
-        faint: seen only.  The dots are this range's tracks, missing where the view is blocked.</p>
+      <h2>Sky view <span class="live-word">(live)</span>
+        <label class="tracks-toggle"><input type="checkbox" id="tracks"> tracks</label></h2>
+      <div id="sky" class="gps-box"></div>
+      <div class="legend" id="sky-legend"></div>
     </section>
   </div>
-  <div class="legend" id="legend"></div>
 </div>
 
 <div class="panel" id="cards-panel">
   <h2 id="cards-title">Satellites</h2>
+  <div class="legend" id="cards-legend"></div>
   <div class="sat-cards" id="cards"></div>
-  <p class="muted">Signal in dB-Hz: over 35 good, under 25 weak.  Dim cards are seen but not used.</p>
+  <p class="muted">Signal in dB-Hz: over 35 good, under 25 weak.  Bright cards are in use.  The orbits are
+    placed from the receiver's place to the nearest degree, heights drawn squeezed; tracks are this
+    range's, missing where the antenna's view is blocked.</p>
 </div>
 
 <div class="panel">
@@ -63,14 +68,6 @@
 
 <footer id="colophon"></footer>
 
-<script type="importmap">
-{
-  "imports": {
-    "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.min.js",
-    "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"
-  }
-}
-</script>
 <script src="https://cdn.jsdelivr.net/npm/uplot@1.6.32/dist/uPlot.iife.min.js"
         integrity="sha384-Gx3t0zdBAuQOuvvmaLZj7HKEiSgWTAs+VdtNY7wt19QDPTDQjFIwAuXDj0zeN00c"
         crossorigin="anonymous"></script>
@@ -109,10 +106,10 @@ function receiver(r, n) {
     `<div id="gps-sats-${n}" style="margin-top: 14px"></div><div id="gps-snr-${n}"></div>`;
 }
 
-// Each constellation's color, in an order checked for color-blind
-// readers, and its letter, as receivers and RINEX name them.
+// Each constellation's color, as the NTP1 dashboard has them; every
+// satellite also carries its letter, so none is told by color alone.
 const COLORS = {
-  GPS: "#3b9fe0", Galileo: "#22a356", GLONASS: "#e45aa0", BeiDou: "#b89a1a", SBAS: "#9a7cf0", QZSS: "#e0702a",
+  GPS: "#38bdf8", Galileo: "#4ade80", SBAS: "#f87171", BeiDou: "#c084fc", GLONASS: "#fbbf24", QZSS: "#2dd4bf",
 };
 const OTHER = "#8b929c";
 const LETTERS = { GPS: "G", SBAS: "S", Galileo: "E", BeiDou: "C", QZSS: "J", GLONASS: "R", NavIC: "I", IMES: "M" };
@@ -130,38 +127,44 @@ function skyPlace(azimuth, elevation) {
   return [c + r * Math.sin(a), c - r * Math.cos(a)];
 }
 
-function skyPlot(r) {
+function skyPlot(r, tracks) {
   const c = SKY_SIZE / 2;
+  const radius = (el) => ((c - 24) * (90 - el)) / 90;
   const rings = [0, 30, 60]
-    .map((el) => `<circle cx="${c}" cy="${c}" r="${((c - 24) * (90 - el)) / 90}" fill="none" stroke="var(--line)"/>` +
-      `<text x="${c + 3}" y="${c - ((c - 24) * (90 - el)) / 90 + 12}" font-size="10" fill="var(--dim)">${el}°</text>`)
+    .map((el) => `<circle cx="${c}" cy="${c}" r="${radius(el)}" fill="none" stroke="#2c5260" stroke-opacity="0.8"/>`)
     .join("");
   const compass = [["N", 0], ["E", 90], ["S", 180], ["W", 270]]
     .map(([name, az]) => {
-      const [x, y] = skyPlace(az, -12);
-      return `<text x="${x}" y="${y + 4}" text-anchor="middle" font-size="12" fill="var(--dim)">${name}</text>`;
+      const [x, y] = skyPlace(az, -9);
+      return `<text x="${x}" y="${y + 3}" text-anchor="middle" font-size="9" fill="var(--dim)">${name}</text>`;
     })
     .join("");
-  const tracks = r.tracks
-    .map(([az, el, , constellation]) => {
-      const [x, y] = skyPlace(az, el);
-      return `<circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="1.4" fill="${colorOf(constellation)}" fill-opacity="0.35"/>`;
-    })
-    .join("");
+  const trail = tracks
+    ? r.tracks
+        .map(([az, el, , constellation]) => {
+          const [x, y] = skyPlace(az, el);
+          return `<circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="0.8" fill="${colorOf(constellation)}" fill-opacity="0.25"/>`;
+        })
+        .join("")
+    : "";
   const now = r.satellites
     .filter((s) => s.azimuth != null && s.elevation != null)
     .sort((a, b) => a.used - b.used)
     .map((s) => {
       const [x, y] = skyPlace(s.azimuth, s.elevation);
+      const color = colorOf(s.constellation);
       const tip = `${s.constellation} ${s.svid}: ${s.snr == null ? "no signal" : s.snr + " dB-Hz"}, ${s.used ? "used" : "not used"}`;
-      return `<g><title>${esc(tip)}</title>` +
-        `<circle cx="${x}" cy="${y}" r="12" fill="${colorOf(s.constellation)}" fill-opacity="${s.used ? 0.9 : 0.2}" ` +
-        `stroke="${colorOf(s.constellation)}" stroke-width="${s.used ? 2 : 1.5}"/>` +
-        `<text x="${x}" y="${y + 3.5}" text-anchor="middle" font-size="9" fill="${s.used ? "#0b0d10" : "var(--text)"}">${esc(nameOf(s))}</text></g>`;
+      return `<g opacity="${s.used ? 1 : 0.5}"><title>${esc(tip)}</title>` +
+        `<circle cx="${x}" cy="${y}" r="9" fill="${color}" fill-opacity="${s.used ? 0.18 : 0.04}" stroke="${color}" ` +
+        `stroke-width="${s.used ? 1.6 : 1}"${s.used ? ' filter="url(#glow)"' : ""}/>` +
+        `<text x="${x}" y="${y + 2.6}" text-anchor="middle" font-size="7" font-weight="${s.used ? 700 : 400}" ` +
+        `fill="${s.used ? "#fff" : color}">${esc(nameOf(s))}</text></g>`;
     })
     .join("");
-  return `<svg viewBox="0 0 ${SKY_SIZE} ${SKY_SIZE}" width="${SKY_SIZE}" height="${SKY_SIZE}" role="img" ` +
-    `aria-label="Sky plot of ${esc(r.device)}'s satellites">${rings}${compass}${tracks}${now}</svg>`;
+  const glow = `<defs><filter id="glow" x="-50%" y="-50%" width="200%" height="200%">` +
+    `<feGaussianBlur stdDeviation="2.2" result="b"/><feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge></filter></defs>`;
+  return `<svg viewBox="0 0 ${SKY_SIZE} ${SKY_SIZE}" role="img" ` +
+    `aria-label="Sky plot of ${esc(r.device)}'s satellites">${glow}${rings}${compass}${trail}${now}</svg>`;
 }
 
 // A card per satellite: in use first, then by signal.
@@ -180,17 +183,15 @@ function cards(r) {
     .join("");
 }
 
-function legend(r) {
-  const present = [...new Set(r.satellites.map((s) => s.constellation))].sort(
-    (a, b) => Object.keys(LETTERS).indexOf(a) - Object.keys(LETTERS).indexOf(b));
-  return [`<span><i class="dot" style="background:#fff"></i>receiver</span>`,
-    ...present.map((c) => {
-      const used = r.satellites.filter((s) => s.constellation === c && s.used).length;
-      const seen = r.satellites.filter((s) => s.constellation === c).length;
-      return `<span><i class="dot" style="background:${colorOf(c)}"></i>${esc(c)} ` +
-        `<span class="muted">${used}/${seen}</span></span>`;
-    })].join("");
+// The constellations present, in a fixed order.
+function present(r) {
+  const order = Object.keys(LETTERS);
+  return [...new Set(r.satellites.map((s) => s.constellation))].sort((a, b) => order.indexOf(a) - order.indexOf(b));
 }
+
+const swatch = (name, color) => `<span style="color:${color}">● ${esc(name)}</span>`;
+const legend = (r, before = [], after = []) =>
+  [...before, ...present(r).map((c) => swatch(c, colorOf(c))), ...after].join(" · ");
 
 let globeModule = null;
 
@@ -211,13 +212,17 @@ async function load(signal) {
   if (r) {
     const used = r.satellites.filter((x) => x.used).length;
     const words = `${used} used / ${r.satellites.length} tracked`;
-    $("counts").textContent = words;
-    $("cards-title").textContent = `Satellites, ${words}`;
-    $("sky").innerHTML = skyPlot(r);
+    $("counts").textContent = `${words} · Earth rotation: live`;
+    $("cards-title").textContent = `Satellites (${words})`;
+    $("sky").innerHTML = skyPlot(r, $("tracks").checked);
     $("cards").innerHTML = cards(r);
-    $("legend").innerHTML = legend(r);
-    globeModule ??= import("/globe.js");
-    globeModule
+    $("globe-legend").innerHTML = legend(r, [swatch("Receiver", "#f87171")]);
+    $("sky-legend").innerHTML = legend(r, [], ["bright = used"]);
+    $("cards-legend").innerHTML = legend(r);
+    $("globe").hidden = !s.place;
+    $("globe-note").hidden = !!s.place;
+    if (s.place) globeModule ??= import("/globe.js");
+    if (s.place) globeModule
       .then((m) => m.drawGlobe($("globe"), r, s.place, COLORS, LETTERS))
       .catch(() => ($("globe").innerHTML = `<p class="muted">the orbital view did not load</p>`));
   }
@@ -247,6 +252,7 @@ async function load(signal) {
   });
 }
 
+$("tracks").addEventListener("change", soon);
 rangeControl($("ranges"), soon);
 addEventListener("resize", soon);
 content({

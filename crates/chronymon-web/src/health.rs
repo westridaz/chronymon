@@ -272,7 +272,7 @@ pub(crate) fn gnss(path: &Path, query: &str) -> Result<Value> {
 }
 
 /// The most track points sent for the sky plot.
-const MOST_TRACK_POINTS: usize = 20_000;
+const MOST_TRACK_POINTS: usize = 8_000;
 
 /// How long before a satellite's place now its earlier place is taken
 /// from, seconds: far enough along its orbit to tell the orbit's plane.
