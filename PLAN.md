@@ -421,6 +421,12 @@ Journal, Distribution, Kiosk.
 
 ## Decisions
 
+- `/etc/default/chronymond` and `chronymon-web` are not conffiles:
+  postinst makes each from `/usr/share/doc/chronymon/` where there is
+  none.  As conffiles, every release that documented a new setting
+  made apt ask, and taking the package's version dropped the
+  administrator's settings (on 2026-12-22, gpsd, PPS, the pool and
+  retention, unnoticed for twenty minutes).
 - One host per daemon and view.  More than one is a schema change.
 - Raw rows forever, every `selection` row included.  No alerting.
 - Separate daemon and web binaries; web served directly on

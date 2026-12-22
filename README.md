@@ -65,6 +65,11 @@ To build the package yourself, with
 
    then `sudo systemctl restart chronymond`.
 
+   `/etc/default/chronymond` and `/etc/default/chronymon-web` are
+   yours: the package makes each once, from its documented copy in
+   `/usr/share/doc/chronymon/`, and an upgrade never asks about or
+   replaces them.  New settings appear in those copies.
+
 3. For an NTP Pool server, set `CHRONYMOND_POOL_ADDRESS` to the
    address the pool knows it by, to chart its pool score
    ([Health](docs/how-it-works.md#health)).

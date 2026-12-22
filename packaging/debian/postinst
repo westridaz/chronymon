@@ -26,6 +26,15 @@ case "$1" in
         "[Service]" \
         "SupplementaryGroups=clock" > "${dropin}"
     fi
+    # The settings files are the administrator's, not the package's:
+    # each made from its documented copy where there is none, and left
+    # alone after.  Those an older package shipped as conffiles stay,
+    # as dpkg keeps a conffile the package no longer has.
+    for name in chronymond chronymon-web; do
+      if [ ! -e "/etc/default/${name}" ]; then
+        install -m 644 "/usr/share/doc/chronymon/${name}.default" "/etc/default/${name}"
+      fi
+    done
     # StateDirectory= makes this only when the daemon first starts;
     # made here, with the same owner and mode, the web view can start
     # first.

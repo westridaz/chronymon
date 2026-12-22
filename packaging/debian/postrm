@@ -8,6 +8,7 @@ dropins=/etc/systemd/system/chronymond.service.d
 case "$1" in
   purge)
     rm -rf /var/lib/chronymon
+    rm -f /etc/default/chronymond /etc/default/chronymon-web
     rm -f "${dropins}/clock-group.conf"
     rmdir --ignore-fail-on-non-empty "${dropins}" 2>/dev/null || true
     ;;

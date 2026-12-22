@@ -46,11 +46,14 @@ depends = "$auto, adduser, chrony (>= 4.3)"
 assets = [
     ["target/release/chronymond", "usr/bin/", "755"],
     ["target/release/chronymon-web", "usr/bin/", "755"],
-    ["../../packaging/systemd/chronymond.default", "etc/default/chronymond", "644"],
-    ["../../packaging/systemd/chronymon-web.default", "etc/default/chronymon-web", "644"],
+    # The settings, documented: postinst copies each to /etc/default
+    # where there is none, and never after, so an upgrade neither asks
+    # about nor replaces the administrator's (a conffile that changes
+    # does both).
+    ["../../packaging/systemd/chronymond.default", "usr/share/doc/chronymon/chronymond.default", "644"],
+    ["../../packaging/systemd/chronymon-web.default", "usr/share/doc/chronymon/chronymon-web.default", "644"],
     ["../../README.md", "usr/share/doc/chronymon/README.md", "644"],
 ]
-conf-files = ["/etc/default/chronymond", "/etc/default/chronymon-web"]
 maintainer-scripts = "../../packaging/debian/"
 changelog = "../../packaging/debian/changelog"
 # Both enabled: neither needs settings to run, and the web view serves
