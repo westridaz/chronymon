@@ -173,6 +173,17 @@ The GPS page shows gpsd's receiver (`CHRONYMOND_GPSD`):
   ranges), and their mean signal-to-noise ratio in dB-Hz, a row a
   minute.
 
+With `CHRONYMOND_GEOIP` naming an IP-to-country database in the MMDB
+format, each count also places the internet's clients by country
+(`client_country`, replaced each time: what is there now, not its
+history), shown as a globe shaded by clients, on a log scale as a few
+countries have most, and the top fifteen.  DB-IP's free IP to Country
+Lite, a few MB, updated monthly, is licensed CC BY 4.0, so the page
+credits it; MaxMind's GeoLite2 Country reads the same way.  A city
+database works too but is read whole into memory at start, which a
+Pi notices.  Clients no database places, and the LAN's, are not
+counted by country.  Aggregated, the countries are in the public view.
+
 ## Health
 
 The Health page shows the host:

@@ -2,7 +2,6 @@
 //! NTP clients it holds, over IPv4 and IPv6, how many asked lately, and
 //! the busiest.  Read-only: chronyd's counters are never reset.
 
-use chronymon_log::net::is_local;
 use std::cmp::Reverse;
 use std::net::IpAddr;
 use std::time::Duration;
@@ -12,10 +11,15 @@ use chronymon_control::client::Client;
 use chronymon_control::error::Error;
 use chronymon_control::report::Address;
 use chronymon_control::report::ClientAccess;
+use chronymon_log::net::is_local;
 use chronymon_log::writer::Batch;
+use chronymon_log::writer::ClientCountry;
 use chronymon_log::writer::ClientCounts;
 use chronymon_log::writer::TopClient;
 use jiff::Timestamp;
+
+use crate::geoip::GeoIp;
+use crate::geoip::by_country;
 
 /// How many of the busiest clients are kept, on the LAN and from the
 /// internet each.
@@ -33,6 +37,8 @@ pub(crate) struct Clients {
     read: Option<Instant>,
     /// Whether a refusal was said, so it is said once.
     refused: bool,
+    /// The IP-to-country database clients are placed by, if given.
+    geoip: Option<GeoIp>,
 }
 
 /// One count, read and not yet recorded.
@@ -40,14 +46,18 @@ pub(crate) struct Clients {
 pub(crate) struct Count {
     counts: ClientCounts,
     top: Vec<TopClient>,
+    /// The internet's clients by country, and the database that placed
+    /// them; none without one.
+    countries: Option<(Vec<ClientCountry>, String)>,
 }
 
 impl Clients {
-    pub(crate) const fn new(every: Duration) -> Self {
+    pub(crate) const fn new(every: Duration, geoip: Option<GeoIp>) -> Self {
         Self {
             every,
             read: None,
             refused: false,
+            geoip,
         }
     }
 
@@ -61,7 +71,13 @@ impl Clients {
         match client.all_client_accesses(MOST) {
             Ok(clients) => {
                 self.refused = false;
-                Some(count(&clients, self.every.as_secs()))
+                let window = self.every.as_secs();
+                let mut counted = count(&clients, window);
+                counted.countries = self
+                    .geoip
+                    .as_ref()
+                    .map(|geoip| (countries(&clients, window, geoip), geoip.describe()));
+                Some(counted)
             }
             Err(e) => {
                 if !self.refused {
@@ -86,13 +102,32 @@ impl Count {
         batch: &Batch<'_>,
         at: Timestamp,
     ) -> chronymon_log::error::Result<()> {
-        batch.clients(at, &self.counts, &self.top)
+        batch.clients(at, &self.counts, &self.top)?;
+        match &self.countries {
+            Some((countries, source)) => batch.client_countries(at, countries, source),
+            None => Ok(()),
+        }
     }
 }
 
 /// Whether `address` is on the LAN rather than the internet.
 fn local(address: &Address) -> bool {
     matches!(address, Address::Ip(ip) if is_local(*ip))
+}
+
+/// The internet's NTP clients by country, active within `window`.
+fn countries(clients: &[ClientAccess], window: u64, geoip: &GeoIp) -> Vec<ClientCountry> {
+    let internet = clients
+        .iter()
+        .filter(|c| c.ntp_hits > 0)
+        .filter_map(|c| match c.address {
+            Address::Ip(ip) if !is_local(ip) => Some((
+                ip,
+                c.last_ntp_ago.is_some_and(|ago| u64::from(ago) <= window),
+            )),
+            _ => None,
+        });
+    by_country(internet, |ip| geoip.country(ip))
 }
 
 /// The client log's NTP clients counted, and the busiest `TOP` on the
@@ -140,6 +175,7 @@ fn count(clients: &[ClientAccess], window: u64) -> Count {
             local_active: on_lan.iter().filter(|c| is_active(c)).count() as u64,
         },
         top,
+        countries: None,
     }
 }
 

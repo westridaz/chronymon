@@ -421,6 +421,12 @@ Journal, Distribution, Kiosk.
 
 ## Decisions
 
+- Clients by country (schema 14) are a snapshot, `client_country`
+  replaced at each count like `client_top`: a map of where clients
+  are now needs no history, and a hundred countries at every count
+  would be the client tables' rows several times over.  Placed by the
+  daemon, where every client's address is, not by the view, which has
+  only the busiest.
 - `/etc/default/chronymond` and `chronymon-web` are not conffiles:
   postinst makes each from `/usr/share/doc/chronymon/` where there is
   none.  As conffiles, every release that documented a new setting

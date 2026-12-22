@@ -49,6 +49,14 @@
   <div id="top-clients" style="overflow-x: auto"></div>
 </div>
 
+<div class="panel" id="countries-panel">
+  <h2>Clients by country <span class="muted" id="countries-note"></span></h2>
+  <div class="countries">
+    <div id="countries-globe" class="gps-box globe"></div>
+    <div id="countries-table" style="overflow-x: auto"></div>
+  </div>
+</div>
+
 <div class="panel">
   <h2>Since chronyd started</h2>
   <div class="readings" id="start-tiles"></div>
@@ -176,6 +184,80 @@ function totalPerHour(upstream, n) {
 // A bucket's value at its middle, so a line is drawn where its time was.
 const middles = (d) => d.t.map((t) => t + d.width / 2);
 
+// ------------------------------------------------------------ countries
+//
+// The internet's clients by country, as chronymond last counted them by
+// its IP-to-country database (CHRONYMOND_GEOIP).
+
+// The most countries listed beside the globe.
+const MOST_COUNTRIES = 15;
+const regionNames = (() => {
+  try {
+    return new Intl.DisplayNames(["en"], { type: "region" });
+  } catch {
+    return null;
+  }
+})();
+const countryName = (iso, fallback = iso) => {
+  try {
+    return (iso && regionNames?.of(iso)) || fallback || "?";
+  } catch {
+    return fallback || "?";
+  }
+};
+// A country's flag, as the two regional-indicator letters of its code.
+const flag = (iso) =>
+  /^[A-Z]{2}$/.test(iso ?? "") ? String.fromCodePoint(...[...iso].map((c) => 0x1f1e6 + c.charCodeAt(0) - 65)) : "";
+
+function countryTable(c) {
+  const internet = c.latest ? c.latest.clients - (c.latest.local ?? 0) : null;
+  const placed = c.countries.reduce((n, x) => n + x.clients, 0);
+  const rows = c.countries
+    .slice(0, MOST_COUNTRIES)
+    .map((x, i) =>
+      `<tr><td>${i + 1}</td><td>${flag(x.country)} ${esc(countryName(x.country))}</td><td>${whole(x.clients)}</td>` +
+      `<td>${whole(x.active)}</td><td>${placed ? ((100 * x.clients) / placed).toFixed(1) + "%" : "--"}</td></tr>`)
+    .join("");
+  const rest = c.countries.length > MOST_COUNTRIES
+    ? `<p class="muted">and ${c.countries.length - MOST_COUNTRIES} more ` +
+      `${c.countries.length - MOST_COUNTRIES === 1 ? "country" : "countries"}</p>`
+    : "";
+  const unplaced = internet != null && internet > placed
+    ? `<p class="muted">${whole(internet - placed)} clients the database does not place</p>`
+    : "";
+  // DB-IP's free databases are licensed CC BY 4.0, which asks this.
+  const source = c.countries_source ?? "";
+  const credit = /dbip/i.test(source)
+    ? `<p class="muted"><a href="https://db-ip.com" rel="noopener">IP Geolocation by DB-IP</a> (${esc(source)})</p>`
+    : source ? `<p class="muted">placed by ${esc(source)}</p>` : "";
+  return `<table class="numbers"><thead><tr><th>#</th><th>Country</th><th>Clients</th><th>Active</th><th>Share</th>` +
+    `</tr></thead><tbody>${rows}</tbody></table>${rest}${unplaced}${credit}`;
+}
+
+let globeModule = null;
+
+function countries(c) {
+  const have = c.countries.length > 0;
+  $("countries-globe").hidden = !have;
+  if (!have) {
+    $("countries-note").textContent = "";
+    $("countries-table").innerHTML = `<p class="muted">Set CHRONYMOND_GEOIP in /etc/default/chronymond to an ` +
+      `IP-to-country database (DB-IP's free IP to Country Lite, MMDB format) to count clients by country.</p>`;
+    return;
+  }
+  $("countries-note").textContent = `${c.countries.length} countries, as of ${new Date(c.countries[0].at * 1000).toLocaleTimeString()}`;
+  $("countries-table").innerHTML = countryTable(c);
+  const counts = Object.fromEntries(c.countries.map((x) => [x.country, x.clients]));
+  let turning = true;
+  try {
+    turning = localStorage.getItem("chronymon.gps.rotate") !== "off";
+  } catch {}
+  globeModule ??= import("/globe.js");
+  globeModule
+    .then((m) => m.drawCountries($("countries-globe"), counts, countryName, turning))
+    .catch(() => ($("countries-globe").innerHTML = `<p class="muted">the globe did not load</p>`));
+}
+
 async function load(signal) {
   const q = new URLSearchParams();
   setBounds(q, rangeBounds());
@@ -190,6 +272,7 @@ async function load(signal) {
   $("upstream-table").innerHTML = upstreamTable(d);
   $("client-tiles").innerHTML = clientTiles(c);
   $("top-clients").innerHTML = topClients(c);
+  countries(c);
   $("clients-chart").innerHTML = "";
 
   const served = $("served-chart");

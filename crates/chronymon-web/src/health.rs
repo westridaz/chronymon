@@ -346,8 +346,9 @@ pub(crate) fn sky(path: &Path, query: &str) -> Result<Value> {
 }
 
 /// `/api/clients?from=&to=`: chronyd's clients counted over the range,
-/// and the busiest; for the public view, those from the internet alone,
-/// their addresses masked.
+/// the busiest, and the internet's by country as last counted; for the
+/// public view, the busiest from the internet alone, their addresses
+/// masked.
 pub(crate) fn clients(path: &Path, query: &str, public: bool) -> Result<Value> {
     let (from, to) = range(query)?;
     api::read_database(path, |reader| {
@@ -380,9 +381,16 @@ pub(crate) fn clients(path: &Path, query: &str, public: bool) -> Result<Value> {
                 })
             })
             .collect();
+        let countries: Vec<Value> = reader
+            .client_countries()?
+            .into_iter()
+            .map(|c| json!({ "country": c.country, "clients": c.clients, "active": c.active, "at": seconds(c.at) }))
+            .collect();
         Ok(json!({
             "from": from,
             "to": to,
+            "countries": countries,
+            "countries_source": reader.geoip_database()?,
             "t": counts.iter().map(|c| seconds(c.at)).collect::<Vec<_>>(),
             "clients": counts.iter().map(|c| c.clients).collect::<Vec<_>>(),
             "active": counts.iter().map(|c| c.active).collect::<Vec<_>>(),

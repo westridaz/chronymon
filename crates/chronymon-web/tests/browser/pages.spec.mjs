@@ -1560,6 +1560,34 @@ test("Kiosk: with no database, says so", async ({ page }) => {
   await expect(page.locator("#kiosk-update")).toContainText("no database");
 });
 
+test("Traffic: clients by country, the database credited", async ({ page }) => {
+  await page.goto("/traffic");
+  const table = page.locator("#countries-table");
+  // The synthetic data's 16 countries, the top 15 listed.
+  await expect(table.locator("tbody tr")).toHaveCount(15);
+  await expect(table.locator("tbody tr").first()).toContainText("Netherlands");
+  await expect(table.locator("tbody tr").first()).toContainText("1,480");
+  await expect(table).toContainText("and 1 more country");
+  await expect(table).toContainText("40 clients the database does not place");
+  await expect(table.locator("a")).toHaveText("IP Geolocation by DB-IP");
+  await expect(page.locator("#countries-note")).toContainText("16 countries");
+  await expect(page.locator("#countries-globe canvas, #countries-globe p.muted").first()).toBeVisible();
+});
+
+test("Public view: clients masked, the LAN's left out, no database path", async ({ page }) => {
+  await page.setExtraHTTPHeaders({ "X-Forwarded-For": "198.51.100.4" });
+  await page.goto("/traffic");
+  await expect(page.locator("#colophon")).toContainText("public view");
+  const top = page.locator("#top-clients");
+  await expect(top).toContainText("Busiest from the internet");
+  await expect(top).not.toContainText("Busiest on the LAN");
+  for (const address of await top.locator("tbody td:first-child").allTextContents()) {
+    expect(address).toMatch(/^(\d+\.\d+\.x\.x|[0-9a-f]+:[0-9a-f]+::\/32)$/);
+  }
+  // Countries are counts, not addresses: still shown.
+  await expect(page.locator("#countries-table tbody tr").first()).toContainText("Netherlands");
+});
+
 test("GPS: the orbits, the sky and a card per satellite", async ({ page }) => {
   await page.goto("/gps");
   // The synthetic receiver's satellites: those in use bright.

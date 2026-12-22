@@ -21,6 +21,11 @@
 
 const GLOBE_GL_URL = "https://cdn.jsdelivr.net/npm/globe.gl@2.46.2/dist/globe.gl.min.js";
 const EARTH_URL = "https://cdn.jsdelivr.net/npm/three-globe@2.45.7/example/img/earth-night.jpg";
+// Natural Earth's countries at 1:110m, from the three-globe examples.
+const COUNTRIES_URL =
+  "https://cdn.jsdelivr.net/npm/three-globe@2.45.7/example/country-polygons/ne_110m_admin_0_countries.geojson";
+// Countries Natural Earth gives no ISO_A2 (-99), by name.
+const ISO_BY_NAME = { France: "FR", Norway: "NO", "N. Cyprus": "CY", Somaliland: "SO" };
 
 const EARTH_KM = 6371;
 // Orbit radii from the Earth's center, km.
@@ -45,8 +50,10 @@ const orbitKm = (s) =>
 // geostationary at about 0.85.
 const drawnAltitude = (km) => 0.15 * (km / EARTH_KM - 1);
 
-// How far the camera sits, in Earth radii above the ground.
+// How far the camera sits, in Earth radii above the ground: for the
+// orbits, room for the geostationary belt; for the countries, closer.
 const VIEW_ALTITUDE = 2.4;
+const COUNTRIES_ALTITUDE = 1.7;
 // How fast the Earth turns under the camera, in OrbitControls' units:
 // a turn in about 70 seconds.
 const TURN = 0.9;
@@ -143,6 +150,118 @@ function marker(d) {
 // One globe per host, kept across reloads of the data: the camera stays
 // where the reader turned it.
 const globes = new WeakMap();
+// The globes being made, so two draws at once make one.
+const making = new WeakMap();
+
+// A globe in `host`, made once: transparent, the night Earth, turning
+// unless `turning` is false, holding still while dragged.  Null, with
+// the reason said in `host`, without WebGL or globe.gl.
+function makeGlobe(host, turning, setup) {
+  if (!making.has(host)) {
+    making.set(host, madeGlobe(host, turning, setup).then((globe) => {
+      if (globe) globes.set(host, globe);
+      return globe;
+    }));
+  }
+  return making.get(host);
+}
+
+async function madeGlobe(host, turning, setup) {
+  if (!haveWebgl()) {
+    host.innerHTML = `<p class="muted">this view needs WebGL, which this browser has off</p>`;
+    return null;
+  }
+  let Globe;
+  try {
+    Globe = await loadGlobeGl();
+  } catch {
+    host.innerHTML = `<p class="muted">this view needs globe.gl from cdn.jsdelivr.net, which did not load</p>`;
+    return null;
+  }
+  host.innerHTML = "";
+  const size = () => [host.clientWidth || 400, host.clientHeight || 360];
+  const [w, h] = size();
+  const globe = new Globe(host, { animateIn: false })
+    .width(w)
+    .height(h)
+    .backgroundColor("rgba(0,0,0,0)")
+    .globeImageUrl(EARTH_URL)
+    .showAtmosphere(true)
+    .atmosphereColor("#3a8fd6")
+    .atmosphereAltitude(0.16);
+  setup(globe);
+  const controls = globe.controls();
+  controls.autoRotate = turning;
+  controls.autoRotateSpeed = TURN;
+  controls.enablePan = false;
+  globe.turning = turning;
+  // Hold still while the reader drags it, and turn again after.
+  controls.addEventListener("start", () => (controls.autoRotate = false));
+  controls.addEventListener("end", () => (controls.autoRotate = globe.turning));
+  new ResizeObserver(() => {
+    const [w, h] = size();
+    globe.width(w).height(h);
+  }).observe(host);
+  // Drawn only while on screen.
+  new IntersectionObserver(([e]) => (e.isIntersecting ? globe.resumeAnimation() : globe.pauseAnimation())).observe(host);
+  return globe;
+}
+
+// The countries' polygons, fetched once.
+let countryShapes = null;
+const loadCountries = () =>
+  (countryShapes ??= fetch(COUNTRIES_URL)
+    .then((r) => (r.ok ? r.json() : Promise.reject(new Error(`countries: ${r.status}`))))
+    .then((g) =>
+      g.features.map((f) => {
+        const p = f.properties;
+        p.iso = p.ISO_A2 && p.ISO_A2 !== "-99" ? p.ISO_A2 : (ISO_BY_NAME[p.NAME] ?? null);
+        return f;
+      }),
+    )
+    .catch((e) => {
+      countryShapes = null;
+      throw e;
+    }));
+
+// Draw `counts`, clients by ISO 3166-1 alpha-2 code, as countries shaded
+// on a globe in `host`: brighter with more clients, on a log scale, as
+// a few countries have most.  `name` names a country by its code.
+export async function drawCountries(host, counts, name, turning = true) {
+  let globe = globes.get(host);
+  if (!globe) {
+    globe = await makeGlobe(host, turning, (g) =>
+      g
+        .polygonAltitude(0.006)
+        .polygonSideColor(() => "rgba(56, 189, 248, 0.15)")
+        .polygonStrokeColor(() => "rgba(160, 190, 220, 0.25)")
+        .polygonsTransitionDuration(0),
+    );
+    if (!globe) return;
+    if (!globe.aimed) globe.pointOfView({ lat: 35, lng: 10, altitude: COUNTRIES_ALTITUDE }, 0);
+    globe.aimed = true;
+  }
+  let shapes;
+  try {
+    shapes = await loadCountries();
+  } catch {
+    return;
+  }
+  const most = Math.max(1, ...Object.values(counts));
+  const share = (n) => (n ? Math.log1p(n) / Math.log1p(most) : 0);
+  globe
+    .polygonCapColor((f) => {
+      const t = share(counts[f.properties.iso] ?? 0);
+      return t ? `rgba(56, 189, 248, ${(0.18 + 0.72 * t).toFixed(2)})` : "rgba(20, 30, 45, 0.35)";
+    })
+    .polygonLabel((f) => {
+      const iso = f.properties.iso;
+      const n = counts[iso] ?? 0;
+      return `<div class="globe-tip">${name(iso, f.properties.NAME)}: ${n.toLocaleString()} client${n === 1 ? "" : "s"}</div>`;
+    })
+    .polygonsData(shapes);
+}
+
 
 // Draw `receiver`'s satellites around the Earth in `host`, the receiver
 // at `where`, [latitude, longitude] in whole degrees.  `colors` and
@@ -150,57 +269,26 @@ const globes = new WeakMap();
 export async function drawGlobe(host, receiver, where, colors, letters, turning = true) {
   let globe = globes.get(host);
   if (!globe) {
-    if (!haveWebgl()) {
-      host.innerHTML = `<p class="muted">the orbital view needs WebGL, which this browser has off</p>`;
-      return;
+    globe = await makeGlobe(host, turning, (g) =>
+      g
+        .showGraticules(true)
+        .htmlElement(marker)
+        .htmlAltitude("alt")
+        .htmlTransitionDuration(0)
+        .pathPoints("points")
+        .pathPointLat((p) => p[0])
+        .pathPointLng((p) => p[1])
+        .pathPointAlt((p) => p[2])
+        .pathColor("color")
+        .pathStroke("stroke")
+        .pathTransitionDuration(0),
+    );
+    if (!globe) return;
+    if (!globe.moving) {
+      globe.aimed = null;
+      globe.moving = [];
+      setInterval(() => move(globe), MOVE_EVERY);
     }
-    let Globe;
-    try {
-      Globe = await loadGlobeGl();
-    } catch {
-      host.innerHTML = `<p class="muted">the orbital view needs globe.gl from cdn.jsdelivr.net, which did not load</p>`;
-      return;
-    }
-    host.innerHTML = "";
-    const size = () => [host.clientWidth || 400, host.clientHeight || 360];
-    const [w, h] = size();
-    globe = new Globe(host, { animateIn: false })
-      .width(w)
-      .height(h)
-      .backgroundColor("rgba(0,0,0,0)")
-      .globeImageUrl(EARTH_URL)
-      .showAtmosphere(true)
-      .atmosphereColor("#3a8fd6")
-      .atmosphereAltitude(0.16)
-      .showGraticules(true)
-      .htmlElement(marker)
-      .htmlAltitude("alt")
-      .htmlTransitionDuration(0)
-      .pathPoints("points")
-      .pathPointLat((p) => p[0])
-      .pathPointLng((p) => p[1])
-      .pathPointAlt((p) => p[2])
-      .pathColor("color")
-      .pathStroke("stroke")
-      .pathTransitionDuration(0);
-    const controls = globe.controls();
-    controls.autoRotate = turning;
-    controls.autoRotateSpeed = TURN;
-    controls.enablePan = false;
-    // Hold still while the reader drags it, and turn again after.
-    globe.turning = turning;
-    controls.addEventListener("start", () => (controls.autoRotate = false));
-    controls.addEventListener("end", () => (controls.autoRotate = globe.turning));
-    new ResizeObserver(() => {
-      const [w, h] = size();
-      globe.width(w).height(h);
-    }).observe(host);
-    // Turn only while on screen.
-    new IntersectionObserver(([e]) => (e.isIntersecting ? globe.resumeAnimation() : globe.pauseAnimation())).observe(host);
-    globe.aimed = null;
-    globe.moving = [];
-    setInterval(() => move(globe), MOVE_EVERY);
-    globes.set(host, globe);
   }
   fill(globe, receiver, where, colors, letters);
 }

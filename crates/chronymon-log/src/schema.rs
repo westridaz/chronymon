@@ -14,7 +14,7 @@ use chronymon_control::report::ReferenceId;
 /// Bumped when the tables change shape, or what a column holds.  The
 /// daemon refuses a database of a later version rather than write into
 /// what it does not understand.
-pub const VERSION: i64 = 13;
+pub const VERSION: i64 = 14;
 
 /// The first schema with chronyd's log files' tables.  A database of
 /// schema 1 gains them, empty, on open: no migration but `TABLES`.
@@ -267,6 +267,10 @@ pub const HEALTH: i64 = 12;
 /// [`CLIENTS_LOCAL`]; older ones are made with them.
 pub const SKY: i64 = 13;
 
+/// The first schema with `client_country`.  An older database gains it,
+/// empty, on open: no migration but `TABLES`.
+pub const COUNTRIES: i64 = 14;
+
 /// Schema 12's client tables' new columns: NULL in a row from before,
 /// when LAN and internet were counted together.
 pub(crate) const CLIENTS_LOCAL: &str = "
@@ -297,6 +301,10 @@ pub(crate) const PRUNED: [&str; 16] = [
     "host_health",
     "client_counts",
 ];
+
+/// The `meta` key of the IP-to-country database clients were last
+/// placed by: its kind and build date, as the daemon describes it.
+pub(crate) const GEOIP_DATABASE: &str = "geoip_database";
 
 /// The `meta` key of where gpsd's receiver is, in whole degrees,
 /// `device latitude longitude`; none before a fix.
@@ -793,6 +801,18 @@ pub(crate) const TABLES: &str = r"
         used          INTEGER NOT NULL
     ) STRICT;
     CREATE INDEX IF NOT EXISTS gnss_satellite_at ON gnss_satellite(at);
+
+    -- chronyd's NTP clients from the internet by country, as of the
+    -- last count, replaced each time: the country's ISO 3166-1 alpha-2
+    -- code, by the GeoIP database chronymond was given, how many
+    -- clients the log holds from it and how many asked within the
+    -- count's window.  Clients no database places are not here.
+    CREATE TABLE IF NOT EXISTS client_country (
+        country TEXT    NOT NULL PRIMARY KEY,
+        at      INTEGER NOT NULL,
+        clients INTEGER NOT NULL,
+        active  INTEGER NOT NULL
+    ) STRICT;
 
     -- The NTP Pool's monitors of this server as last fetched, replaced
     -- each time: each one's status ('active', 'testing', 'candidate'),

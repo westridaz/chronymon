@@ -30,6 +30,7 @@ use crate::error::Result;
 use crate::schema::CHRONY_CONFIG_ERROR;
 use crate::schema::CLIENTS_LOCAL;
 use crate::schema::COMMIT_INTERVAL;
+use crate::schema::GEOIP_DATABASE;
 use crate::schema::HEALTH;
 use crate::schema::INODE_KEY;
 use crate::schema::LOG_FILE_ASIDE;
@@ -161,6 +162,15 @@ pub struct HostHealth {
     /// boot.
     pub rx_bytes: u64,
     pub tx_bytes: u64,
+}
+
+/// chronyd's clients from one country, as `client_country` holds them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ClientCountry {
+    /// ISO 3166-1 alpha-2.
+    pub country: String,
+    pub clients: u64,
+    pub active: u64,
 }
 
 /// chronyd's client log, counted, as `client_counts` holds it.
@@ -651,6 +661,31 @@ impl Batch<'_> {
 
     /// Record chronyd's client log as counted at `at`, and its busiest
     /// clients in place of those recorded before.
+    /// Replace the clients by country with `countries`, counted at `at`
+    /// by the database `source` describes.
+    pub fn client_countries(
+        &self,
+        at: Timestamp,
+        countries: &[ClientCountry],
+        source: &str,
+    ) -> Result<()> {
+        self.set_meta(GEOIP_DATABASE, source)?;
+        let at = to_stored(at)?;
+        self.connection.execute("DELETE FROM client_country", [])?;
+        let mut insert = self.connection.prepare(
+            "INSERT INTO client_country (country, at, clients, active) VALUES (?1, ?2, ?3, ?4)",
+        )?;
+        for country in countries {
+            insert.execute(params![
+                country.country,
+                at,
+                stored_count(country.clients),
+                stored_count(country.active)
+            ])?;
+        }
+        Ok(())
+    }
+
     pub fn clients(&self, at: Timestamp, counts: &ClientCounts, top: &[TopClient]) -> Result<()> {
         let at = to_stored(at)?;
         self.connection.execute(
@@ -1262,6 +1297,7 @@ mod tests {
     use chronymon_control::report::SourceState;
 
     use super::*;
+    use crate::schema::COUNTRIES;
     use crate::schema::GNSS;
     use crate::schema::HEALTH;
     use crate::schema::POLL_INTERVAL;
@@ -1629,6 +1665,44 @@ mod tests {
         };
         // The journal is kept.
         assert_eq!((count("host_health"), count("event")), (2, 1));
+        let _ = std::fs::remove_dir_all(&directory);
+    }
+
+    #[test]
+    fn adds_countries_to_schema_13() {
+        let directory =
+            std::env::temp_dir().join(format!("chronymon-log-v13-{}", std::process::id()));
+        std::fs::create_dir_all(&directory).expect("a directory");
+        let path = directory.join("test.sqlite");
+        let _ = std::fs::remove_file(&path);
+        {
+            let log = Log::open(&path).expect("created");
+            log.connection
+                .execute_batch(
+                    "DROP TABLE client_country;
+                     UPDATE meta SET value = '13' WHERE key = 'schema_version';",
+                )
+                .expect("downgraded");
+        }
+        let mut log = Log::open(&path).expect("migrated");
+        assert_eq!(schema_version(&log), VERSION);
+        const { assert!(VERSION >= COUNTRIES) };
+        let at = Timestamp::from_second(1_800_000_000).expect("a time");
+        let country = |code: &str, clients| ClientCountry {
+            country: code.to_owned(),
+            clients,
+            active: 1,
+        };
+        log.write(|batch| {
+            batch.client_countries(at, &[country("NL", 5), country("DE", 3)], "test")?;
+            batch.client_countries(at, &[country("US", 2)], "test")
+        })
+        .expect("written");
+        let count: i64 = log
+            .connection
+            .query_row("SELECT count(*) FROM client_country", [], |row| row.get(0))
+            .expect("counted");
+        assert_eq!(count, 1);
         let _ = std::fs::remove_dir_all(&directory);
     }
 

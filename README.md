@@ -32,7 +32,8 @@ arm64 `.deb` from this fork's
 
 This is Fournine's fork of
 [chronymon](https://github.com/charlieh0tel/chronymon), with GPS, Traffic
-and Health pages, Prometheus metrics and more; its releases are
+and Health pages, clients by country, a public view for the internet,
+Prometheus metrics and more; its releases are
 GitHub pre-releases, not in the upstream APT repository.
 
 To build the package yourself, with

@@ -52,6 +52,15 @@
 # rounded to whole degrees.  None by default.
 #CHRONYMOND_RECEIVER_PLACE=52.4,4.9
 
+# An IP-to-country database in the MMDB format, to count the internet's
+# NTP clients by country on the Traffic page, as of each count of the
+# client log.  Read into memory at start, so a country database, a few
+# MB, rather than a city one: DB-IP's free IP to Country Lite
+# (https://db-ip.com/db/download/ip-to-country-lite, monthly, CC BY 4.0,
+# credited on the page), or MaxMind's GeoLite2 Country.  None by
+# default.
+#CHRONYMOND_GEOIP=/var/lib/chronymon/dbip-country-lite.mmdb
+
 # Seconds between counts of chronyd's client log (`clients`): its NTP
 # clients, by IP version, those active within as long, and the
 # busiest, on the Traffic page.  0 counts none.

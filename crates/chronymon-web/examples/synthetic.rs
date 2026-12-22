@@ -60,6 +60,7 @@ use chronymon_log::schema::Tempcomp;
 use chronymon_log::schema::Trouble;
 use chronymon_log::writer::Batch;
 use chronymon_log::writer::ChronydState;
+use chronymon_log::writer::ClientCountry;
 use chronymon_log::writer::ClientCounts;
 use chronymon_log::writer::Gnss;
 use chronymon_log::writer::GnssConstellation;
@@ -119,6 +120,28 @@ const HEALTH_EVERY: i64 = 64;
 const CLIENTS_EVERY: i64 = 320;
 const POOL_EVERY: i64 = 960;
 const SATELLITES_EVERY: i64 = 320;
+
+/// The internet's clients by country: a pool server in the
+/// Netherlands, most of its clients nearby.  4,025 of the internet's
+/// 4,065 (4,100 less the LAN's 35): 40 no database places.
+const CLIENT_COUNTRIES: [(&str, u64); 16] = [
+    ("NL", 1_480),
+    ("DE", 820),
+    ("BE", 390),
+    ("GB", 260),
+    ("FR", 210),
+    ("US", 180),
+    ("PL", 120),
+    ("CH", 95),
+    ("NO", 80),
+    ("SE", 70),
+    ("IT", 65),
+    ("ES", 60),
+    ("AT", 55),
+    ("CN", 50),
+    ("BR", 45),
+    ("JP", 45),
+];
 
 /// The synthetic receiver's place, whole degrees: the Netherlands.
 const RECEIVER_PLACE: (i64, i64) = (52, 5);
@@ -713,6 +736,19 @@ fn main() -> Result<(), Box<dyn Error>> {
                         local_active: 33,
                     },
                     &top,
+                )?;
+                let countries: Vec<ClientCountry> = CLIENT_COUNTRIES
+                    .iter()
+                    .map(|&(country, clients)| ClientCountry {
+                        country: country.to_owned(),
+                        clients,
+                        active: clients * active / 4_100,
+                    })
+                    .collect();
+                batch.client_countries(
+                    at(second).expect("in range"),
+                    &countries,
+                    "DBIP-Country-Lite, built 2026-12-01",
                 )?;
             }
             if (second - start) % POOL_EVERY == 0 {

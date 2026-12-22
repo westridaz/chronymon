@@ -48,6 +48,7 @@ use crate::error::Error;
 use crate::error::Result;
 use crate::schema::CHRONY_CONFIG_ERROR;
 use crate::schema::COMMIT_INTERVAL;
+use crate::schema::GEOIP_DATABASE;
 use crate::schema::POOL_ADDRESS;
 use crate::schema::RECEIVER_PLACE;
 use crate::schema::REFCLOCK_LOCKS;
@@ -810,6 +811,17 @@ pub struct TopClientRow {
     pub last_ago: Option<i64>,
     /// Whether it is on the LAN.
     pub local: bool,
+}
+
+/// chronyd's clients from one country, as last counted.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ClientCountryRow {
+    /// ISO 3166-1 alpha-2.
+    pub country: String,
+    /// When counted, stored nanoseconds.
+    pub at: i64,
+    pub clients: i64,
+    pub active: i64,
 }
 
 /// One satellite at one time, from `gnss_satellite`.
@@ -2464,6 +2476,33 @@ impl Reader {
                 })
             },
         )
+    }
+
+    /// The IP-to-country database clients were last placed by, as the
+    /// daemon described it.
+    pub fn geoip_database(&self) -> Result<Option<String>> {
+        self.meta(GEOIP_DATABASE)
+    }
+
+    /// chronyd's clients from the internet by country, as last counted,
+    /// most first.
+    pub fn client_countries(&self) -> Result<Vec<ClientCountryRow>> {
+        if !self.has_table("client_country")? {
+            return Ok(Vec::new());
+        }
+        let mut statement = self.connection.prepare(
+            "SELECT country, at, clients, active FROM client_country ORDER BY clients DESC, country",
+        )?;
+        Ok(statement
+            .query_map([], |row| {
+                Ok(ClientCountryRow {
+                    country: row.get(0)?,
+                    at: row.get(1)?,
+                    clients: row.get(2)?,
+                    active: row.get(3)?,
+                })
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?)
     }
 
     /// Where gpsd's receiver is, in whole degrees: latitude and

@@ -33,6 +33,7 @@ use crate::clock::Reading;
 use crate::clock::Steps;
 use crate::collect::Collector;
 use crate::config::ConfigSource;
+use crate::geoip::GeoIp;
 use crate::gpsd::Address as GpsdAddress;
 use crate::gpsd::Gpsd;
 use crate::gpsd::Place as GpsdPlace;
@@ -48,6 +49,7 @@ mod clients;
 mod clock;
 mod collect;
 mod config;
+mod geoip;
 mod gpsd;
 mod health;
 mod host;
@@ -145,6 +147,13 @@ struct Cli {
     /// busiest.  0 counts none.
     #[arg(long, env = "CHRONYMOND_CLIENTS_INTERVAL", default_value_t = 300)]
     clients_interval: u64,
+
+    /// A IP-to-country database, the MMDB format (`DB-IP`'s free IP to Country
+    /// Lite, or `GeoLite2` Country), to count the internet's NTP clients
+    /// by country.  Read into memory at start: a country database, a few
+    /// MB, rather than a city one.  None by default.
+    #[arg(long, env = "CHRONYMOND_GEOIP")]
+    geoip: Option<PathBuf>,
 
     /// The address the NTP Pool knows this server by, IPv4 or IPv6, to
     /// record its pool score (www.ntppool.org/scores/ADDRESS).  None by
@@ -518,6 +527,18 @@ fn run(cli: &Cli) -> Result<()> {
         }
         None => None,
     };
+    let geoip = match &cli.geoip {
+        Some(path) => {
+            let geoip = GeoIp::open(path).with_context(|| format!("reading {}", path.display()))?;
+            eprintln!(
+                "chronymond: placing clients by {} ({})",
+                path.display(),
+                geoip.describe()
+            );
+            Some(geoip)
+        }
+        None => None,
+    };
     let pool = match cli.pool_address {
         Some(address) => {
             eprintln!("chronymond: recording the NTP Pool's score of {address}");
@@ -568,7 +589,7 @@ fn run(cli: &Cli) -> Result<()> {
         collector,
         pps,
         gpsd,
-        clients: Clients::new(Duration::from_secs(cli.clients_interval)),
+        clients: Clients::new(Duration::from_secs(cli.clients_interval), geoip),
         health: Health::new(health::Sources::default()),
         pool,
         retention: Retention::new(cli.retention_days),

@@ -1,6 +1,6 @@
 // What the pages ask jsdelivr for, from node_modules at the versions
-// they ask for, so the browser needs no network: uPlot, and for the GPS
-// page globe.gl and three-globe's night Earth.  Anything else off this
+// they ask for, so the browser needs no network: uPlot, and for the
+// globes globe.gl and three-globe's night Earth and countries.  Anything else off this
 // host fails.
 
 import { readFileSync } from "node:fs";
@@ -16,12 +16,18 @@ const CDN = [
   [/^https:\/\/cdn\.jsdelivr\.net\/npm\/uplot@1\.6\.32\/dist\/(.+)$/, (file) => join(packageDir("uplot"), "dist", file)],
   [/^https:\/\/cdn\.jsdelivr\.net\/npm\/globe\.gl@2\.46\.2\/dist\/(.+)$/, (file) => join(packageDir("globe.gl"), "dist", file)],
   [
-    /^https:\/\/cdn\.jsdelivr\.net\/npm\/three-globe@2\.45\.7\/example\/img\/(.+)$/,
-    (file) => join(packageDir("three-globe"), "example", "img", file),
+    /^https:\/\/cdn\.jsdelivr\.net\/npm\/three-globe@2\.45\.7\/example\/(.+)$/,
+    (file) => join(packageDir("three-globe"), "example", file),
   ],
 ];
 
-const CONTENT_TYPES = { css: "text/css", js: "application/javascript", jpg: "image/jpeg", png: "image/png" };
+const CONTENT_TYPES = {
+  css: "text/css",
+  js: "application/javascript",
+  jpg: "image/jpeg",
+  png: "image/png",
+  geojson: "application/geo+json",
+};
 
 export async function routeCdn(page) {
   await page.route(/^https?:\/\/(?!127\.0\.0\.1)/, async (route) => {

@@ -300,6 +300,10 @@ pre.tempcomp { margin: 0; overflow-x: auto; padding: 10px 84px 10px 12px; backgr
                   box-shadow: 0 0 6px 2px color-mix(in srgb, var(--c) 70%, transparent); }
 .orbit-dot.receiver { width: 8px; height: 8px; margin: -4px 0 0 -4px; opacity: 1; border: 1px solid #fff;
                       box-shadow: 0 0 8px 3px color-mix(in srgb, var(--c) 60%, transparent); }
+.countries { display: grid; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); gap: 16px; align-items: start; }
+@media (max-width: 900px) { .countries { grid-template-columns: minmax(0, 1fr); } }
+.globe-tip { font: 12px var(--font); background: #05090c; border: 1px solid #1f3a44; padding: 3px 6px; border-radius: 3px; }
+#countries-panel h2 .muted { font-weight: normal; font-size: 12px; margin-left: 8px; text-transform: none; letter-spacing: 0; }
 .tracks-toggle { margin-left: auto; font-size: 11px; font-weight: normal; color: var(--dim); text-transform: none;
                  letter-spacing: 0; display: flex; align-items: center; gap: 4px; }
 .legend { margin-top: 8px; font-size: 11px; color: var(--dim); }
