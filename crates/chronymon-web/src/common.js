@@ -709,7 +709,8 @@ async function colophon() {
     "based on chronymon",
     esc(about.license),
     `chronymon-web ${esc(about.version)}`,
-    esc(about.database),
+    // The public view says it is one, in place of the database's path.
+    about.public ? "public view" : esc(about.database),
   ].join(" · ");
 }
 

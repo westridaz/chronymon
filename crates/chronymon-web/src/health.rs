@@ -3,6 +3,7 @@
 //! counted.  Bucketed on [`Grid`]: a gauge by its mean, a counter, the
 //! bytes sent and received, by its rate, as `/api/traffic` does.
 
+use crate::viewer::masked;
 use std::path::Path;
 
 use anyhow::Result;
@@ -344,8 +345,10 @@ pub(crate) fn sky(path: &Path, query: &str) -> Result<Value> {
     })
 }
 
-/// `/api/clients?from=&to=`.
-pub(crate) fn clients(path: &Path, query: &str) -> Result<Value> {
+/// `/api/clients?from=&to=`: chronyd's clients counted over the range,
+/// and the busiest; for the public view, those from the internet alone,
+/// their addresses masked.
+pub(crate) fn clients(path: &Path, query: &str, public: bool) -> Result<Value> {
     let (from, to) = range(query)?;
     api::read_database(path, |reader| {
         let counts = thinned(&reader.client_counts(from, to)?);
@@ -364,9 +367,10 @@ pub(crate) fn clients(path: &Path, query: &str) -> Result<Value> {
         let top: Vec<Value> = reader
             .top_clients()?
             .into_iter()
+            .filter(|c| !(public && c.local))
             .map(|c| {
                 json!({
-                    "address": c.address,
+                    "address": if public { masked(&c.address) } else { c.address },
                     "ntp_hits": c.ntp_hits,
                     "ntp_drops": c.ntp_drops,
                     "interval": c.interval,

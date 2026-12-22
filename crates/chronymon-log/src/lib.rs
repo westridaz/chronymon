@@ -5,6 +5,7 @@
 
 pub mod chrony_log;
 pub mod error;
+pub mod net;
 pub mod reader;
 pub mod schema;
 mod text;

@@ -12,6 +12,7 @@ use std::io::BufRead as _;
 use std::io::BufReader;
 use std::io::Read as _;
 use std::io::Write as _;
+use std::net::IpAddr;
 use std::net::TcpListener;
 use std::net::TcpStream;
 use std::sync::Arc;
@@ -42,6 +43,27 @@ const MAX_REQUEST: u64 = 8192;
 /// liked, and thirty-two of them held all of them.
 const REQUEST_DEADLINE: Duration = Duration::from_secs(10);
 const WRITE_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// The most header bytes read, the request line's included, and the
+/// most header lines: past either, the rest is not read.
+const MAX_HEADERS: u64 = 16384;
+const MAX_HEADER_LINES: usize = 64;
+
+/// What the server knows of a request: its target, path and query, and
+/// who sent it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Request {
+    /// The path, with any query string.
+    pub target: String,
+    /// The address the connection came from: a reverse proxy's, where
+    /// one is in front.
+    pub peer: Option<IpAddr>,
+    /// The client a reverse proxy says it forwards for, as the last
+    /// entry of `X-Forwarded-For`, or `X-Real-IP`, or `Forwarded`'s
+    /// last `for=`, unparsed: the entry the nearest proxy wrote.  None
+    /// where no such header came.
+    pub forwarded_for: Option<String>,
+}
 
 /// How many requests may be in flight at once.
 ///
@@ -181,13 +203,13 @@ impl Drop for Slot {
 
 /// Serve `answer` on `listen` until the process ends.
 ///
-/// `answer` is given the request path, including any query string, and
-/// returns what to send.  It runs on its own thread per request, so it
+/// `answer` is given the request, its path with any query string and
+/// who sent it, and returns what to send.  It runs on its own thread per request, so it
 /// may block; the timeouts above bound how long a client can make it
 /// wait, not how long it may take.
 pub fn serve<F>(listen: &str, answer: F) -> Result<(), ServeError>
 where
-    F: Fn(&str) -> Response + Send + Sync + 'static,
+    F: Fn(&Request) -> Response + Send + Sync + 'static,
 {
     let listener = TcpListener::bind(listen).map_err(|source| ServeError::Bind {
         listen: listen.to_owned(),
@@ -238,7 +260,7 @@ where
 /// Read one request and write one answer.
 fn handle<F>(stream: &TcpStream, answer: &F)
 where
-    F: Fn(&str) -> Response,
+    F: Fn(&Request) -> Response,
 {
     handle_within(stream, answer, REQUEST_DEADLINE);
 }
@@ -246,7 +268,7 @@ where
 /// As [`handle`], with the whole request due within `deadline`.
 fn handle_within<F>(stream: &TcpStream, answer: &F, deadline: Duration)
 where
-    F: Fn(&str) -> Response,
+    F: Fn(&Request) -> Response,
 {
     let _ = stream.set_write_timeout(Some(WRITE_TIMEOUT));
 
@@ -273,10 +295,55 @@ where
         return;
     }
 
-    // "GET /api/status HTTP/1.1".  Only the path is of interest; the
-    // server reads no body and needs no header.
-    let path = line.split_whitespace().nth(1).unwrap_or("/");
-    let _ = write_response(stream, &answer(path));
+    // "GET /api/status HTTP/1.1".  Of the rest, only who a proxy
+    // forwards for; the server reads no body.
+    let target = line.split_whitespace().nth(1).unwrap_or("/").to_owned();
+    let mut headers = Vec::new();
+    let mut header = String::new();
+    let mut limited = (&mut reader).take(MAX_HEADERS.saturating_sub(read as u64));
+    while headers.len() < MAX_HEADER_LINES {
+        header.clear();
+        match limited.read_line(&mut header) {
+            Ok(0) | Err(_) => break,
+            Ok(_) if header.trim().is_empty() => break,
+            Ok(_) => headers.push(header.trim_end().to_owned()),
+        }
+    }
+    let request = Request {
+        target,
+        peer: stream.peer_addr().ok().map(|a| a.ip()),
+        forwarded_for: forwarded_for(&headers),
+    };
+    let _ = write_response(stream, &answer(&request));
+}
+
+/// The client the nearest reverse proxy says it forwards for, from
+/// `headers`: the last entry of `X-Forwarded-For` (a client can put
+/// what it likes before it, but not after the proxy's), else
+/// `X-Real-IP`, else `Forwarded`'s last `for=`.
+fn forwarded_for(headers: &[String]) -> Option<String> {
+    let named = |name: &str| {
+        headers.iter().rev().find_map(|line| {
+            let (key, value) = line.split_once(':')?;
+            key.trim()
+                .eq_ignore_ascii_case(name)
+                .then(|| value.trim().to_owned())
+        })
+    };
+    let last = |list: String| list.rsplit(',').next().map(|v| v.trim().to_owned());
+    named("x-forwarded-for")
+        .and_then(last)
+        .or_else(|| named("x-real-ip"))
+        .or_else(|| {
+            let forwarded = named("forwarded")?;
+            forwarded.split([',', ';']).rev().find_map(|part| {
+                let (key, value) = part.split_once('=')?;
+                key.trim()
+                    .eq_ignore_ascii_case("for")
+                    .then(|| value.trim().trim_matches('"').to_owned())
+            })
+        })
+        .filter(|v| !v.is_empty())
 }
 
 /// A stream that stops reading at a fixed moment, however the bytes
@@ -357,8 +424,11 @@ mod tests {
         assert_eq!(pairs(query).count(), 3);
     }
 
+    use super::Request;
     use super::Response;
+    use super::forwarded_for;
     use super::handle_within;
+    use std::io::Read as _;
     use std::io::Write as _;
     use std::net::TcpListener;
     use std::net::TcpStream;
@@ -384,12 +454,69 @@ mod tests {
         let started = Instant::now();
         handle_within(
             &server,
-            &|_: &str| Response::not_found(),
+            &|_: &Request| Response::not_found(),
             Duration::from_secs(1),
         );
         let took = started.elapsed();
         drop(server);
         let _ = client.join();
         assert!(took < Duration::from_secs(2), "held for {took:?}");
+    }
+
+    fn headers(lines: &[&str]) -> Vec<String> {
+        lines.iter().map(|&l| l.to_owned()).collect()
+    }
+
+    #[test]
+    fn the_nearest_proxy_names_the_client() {
+        assert_eq!(
+            forwarded_for(&headers(&[
+                "Host: x",
+                "X-Forwarded-For: 1.2.3.4, 203.0.113.9"
+            ])),
+            Some("203.0.113.9".to_owned())
+        );
+        assert_eq!(
+            forwarded_for(&headers(&["x-real-ip: 2001:db8::1"])),
+            Some("2001:db8::1".to_owned())
+        );
+        assert_eq!(
+            forwarded_for(&headers(&[
+                r#"Forwarded: for=192.0.2.60;proto=http, for="[2001:db8::7]:4711""#
+            ])),
+            Some("[2001:db8::7]:4711".to_owned())
+        );
+        assert_eq!(forwarded_for(&headers(&["Host: x"])), None);
+    }
+
+    #[test]
+    fn a_request_says_its_target_and_who_sent_it() {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let address = listener.local_addr().expect("an address");
+        let client = std::thread::spawn(move || {
+            let mut stream = TcpStream::connect(address).expect("connect");
+            stream
+                .write_all(b"GET /api/sky?x=1 HTTP/1.1\r\nHost: h\r\nX-Forwarded-For: 198.51.100.4\r\n\r\n")
+                .expect("write");
+            let mut answer = String::new();
+            let _ = stream.read_to_string(&mut answer);
+            answer
+        });
+        let (server, _) = listener.accept().expect("accept");
+        let seen = std::sync::Mutex::new(None);
+        handle_within(
+            &server,
+            &|request: &Request| {
+                *seen.lock().expect("lock") = Some(request.clone());
+                Response::not_found()
+            },
+            Duration::from_secs(5),
+        );
+        drop(server);
+        assert!(client.join().expect("client").starts_with("HTTP/1.1 404"));
+        let request = seen.into_inner().expect("lock").expect("answered");
+        assert_eq!(request.target, "/api/sky?x=1");
+        assert_eq!(request.peer, Some("127.0.0.1".parse().expect("an address")));
+        assert_eq!(request.forwarded_for.as_deref(), Some("198.51.100.4"));
     }
 }

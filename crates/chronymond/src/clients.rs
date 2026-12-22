@@ -2,6 +2,7 @@
 //! NTP clients it holds, over IPv4 and IPv6, how many asked lately, and
 //! the busiest.  Read-only: chronyd's counters are never reset.
 
+use chronymon_log::net::is_local;
 use std::cmp::Reverse;
 use std::net::IpAddr;
 use std::time::Duration;
@@ -89,24 +90,9 @@ impl Count {
     }
 }
 
-/// Whether `address` is on the LAN rather than the internet: private
-/// (RFC 1918), shared (RFC 6598, carrier-grade NAT), link-local,
-/// loopback, or IPv6 unique-local (`fc00::/7`).
+/// Whether `address` is on the LAN rather than the internet.
 fn local(address: &Address) -> bool {
-    match address {
-        Address::Ip(IpAddr::V4(ip)) => {
-            let [a, b, ..] = ip.octets();
-            ip.is_private()
-                || ip.is_link_local()
-                || ip.is_loopback()
-                || (a == 100 && (64..128).contains(&b))
-        }
-        Address::Ip(IpAddr::V6(ip)) => {
-            let first = ip.segments()[0];
-            ip.is_loopback() || (first & 0xfe00) == 0xfc00 || (first & 0xffc0) == 0xfe80
-        }
-        _ => false,
-    }
+    matches!(address, Address::Ip(ip) if is_local(*ip))
 }
 
 /// The client log's NTP clients counted, and the busiest `TOP` on the

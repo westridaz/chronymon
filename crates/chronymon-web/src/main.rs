@@ -13,6 +13,8 @@ use std::path::Path;
 use std::path::PathBuf;
 use std::sync::LazyLock;
 
+use crate::viewer::PublicView;
+use crate::viewer::is_public;
 use anyhow::Result;
 use chronymon_http::Response;
 use clap::Parser;
@@ -24,6 +26,7 @@ mod health;
 mod metrics;
 mod tempcomp;
 mod traffic;
+mod viewer;
 
 /// The pages, built in rather than read from disk: one file to install,
 /// and a running server cannot be made to serve something else by
@@ -115,13 +118,21 @@ struct Cli {
     /// change here (0.0.0.0:8323) or an SSH tunnel, not an accident.
     #[arg(long, env = "CHRONYMON_WEB_LISTEN", default_value = "127.0.0.1:8323")]
     listen: String,
+
+    /// Who gets the public view, without clients' addresses, the LAN's
+    /// busiest clients or the database's path: `auto`, visitors not on
+    /// the LAN, through a reverse proxy on the LAN by the client it
+    /// forwards for (`X-Forwarded-For`, `X-Real-IP` or `Forwarded`);
+    /// `always`; or `never`.
+    #[arg(long, env = "CHRONYMON_WEB_PUBLIC", value_enum, default_value_t = PublicView::Auto)]
+    public: PublicView,
 }
 
 /// The first year of the project's copyright.
 const COPYRIGHT_FROM: u16 = 2026;
 
 /// What every page's colophon shows, from the package metadata.
-fn about(cli: &Cli) -> Value {
+fn about(cli: &Cli, public: bool) -> Value {
     let holders: Vec<&str> = env!("CARGO_PKG_AUTHORS")
         .split(':')
         .map(|author| author.split(" <").next().unwrap_or(author).trim())
@@ -130,7 +141,8 @@ fn about(cli: &Cli) -> Value {
         "copyright": format!("{COPYRIGHT_FROM} {}", holders.join(", ")),
         "license": env!("CARGO_PKG_LICENSE"),
         "version": env!("CARGO_PKG_VERSION"),
-        "database": cli.database.display().to_string(),
+        "database": (!public).then(|| cli.database.display().to_string()),
+        "public": public,
     })
 }
 
@@ -179,7 +191,9 @@ fn main() -> Result<()> {
         cli.database.display()
     );
     let listen = cli.listen.clone();
-    chronymon_http::serve(&listen, move |target| {
+    chronymon_http::serve(&listen, move |request| {
+        let target = request.target.as_str();
+        let public = is_public(request, cli.public);
         let (path, query) = target.split_once('?').unwrap_or((target, ""));
         let database = &cli.database;
         match path {
@@ -198,7 +212,7 @@ fn main() -> Result<()> {
             "/common.js" => Response::ok(JAVASCRIPT, COMMON.to_owned()),
             "/charts.js" => Response::ok(JAVASCRIPT, CHARTS.to_owned()),
             "/globe.js" => Response::ok(JAVASCRIPT, GLOBE.to_owned()),
-            "/api/about" => json(Ok(about(&cli))),
+            "/api/about" => json(Ok(about(&cli, public))),
             "/api/status" => status(database),
             "/api/history" => json(api::history(database, query)),
             "/api/tempcomp" => json(api::tempcomp(database, query)),
@@ -210,7 +224,7 @@ fn main() -> Result<()> {
             "/api/distribution" => json(api::distribution(database, query)),
             "/api/traffic" => json(traffic::traffic(database, query)),
             "/api/health" => json(health::health(database, query)),
-            "/api/clients" => json(health::clients(database, query)),
+            "/api/clients" => json(health::clients(database, query, public)),
             "/api/gnss" => json(health::gnss(database, query)),
             "/api/sky" => json(health::sky(database, query)),
             "/metrics" => match metrics::metrics(database) {

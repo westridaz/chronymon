@@ -91,6 +91,8 @@ network, the kiosk, chronyd's logs and events.
   as `_chrony`: the socket admits only chronyd's user and root.
 - `chronymon-web` serves the database read-only on
   `127.0.0.1:8323`, without authentication.  uPlot comes from a CDN.
+  Visitors from the internet get a public view, clients' addresses
+  masked ([who](docs/how-it-works.md#the-public-view)).
   `/kiosk` is one screen for a display across a room
   ([options](docs/how-it-works.md#kiosk)).
 

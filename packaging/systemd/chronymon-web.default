@@ -9,3 +9,12 @@
 
 # The database chronymond writes.
 #CHRONYMON_WEB_DATABASE=/var/lib/chronymon/chronymon.sqlite
+
+# Who gets the public view, which masks clients' addresses (IPv4 to
+# its /16, IPv6 to its /32) and leaves out the LAN's busiest clients
+# and the database's path.  auto: visitors not on the LAN, and through
+# a reverse proxy on the LAN, the client it forwards for
+# (X-Forwarded-For, X-Real-IP or Forwarded), believed only from a LAN
+# address.  always: everyone, for a port only an internet proxy
+# reaches.  never: no one.
+#CHRONYMON_WEB_PUBLIC=auto

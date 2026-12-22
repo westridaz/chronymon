@@ -90,6 +90,23 @@ four requests a source, may be over the limit.
 The package's unit runs chronymond as `_chrony` either way, for
 chronyd's logs and PID file.
 
+## The public view
+
+A dashboard put on the internet should not list who uses the server.
+A visitor not on the LAN gets the public view: the busiest clients'
+addresses masked, IPv4 to its /16 and IPv6 to its /32, the LAN's
+busiest left out, and no database path in the footer, which says
+"public view" instead.  The masking is done by the server, so the API
+gives no more than the page shows.  Behind a reverse proxy on the LAN
+(nginx, Caddy, cloudflared) the connection is the proxy's, so the
+visitor is the client it says it forwards for: `X-Forwarded-For`'s
+last entry, the one the nearest proxy wrote, else `X-Real-IP`, else
+`Forwarded`'s last `for=`.  That is believed only from a LAN address,
+as anyone could send it; one that cannot be read is the internet.  A
+proxy that sends none of these makes everyone look local:
+`CHRONYMON_WEB_PUBLIC=always` gives everyone the public view, for a
+port only the proxy reaches, and `never` turns it off.
+
 ## Traffic
 
 The Traffic page shows chronyd as an NTP server: requests received,
