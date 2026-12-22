@@ -40,6 +40,7 @@ use crate::schema::LOG_TABLES_BACK;
 use crate::schema::META;
 use crate::schema::POOL_ADDRESS;
 use crate::schema::PRUNED;
+use crate::schema::RECEIVER_PLACE;
 use crate::schema::REFCLOCK_LOCKS;
 use crate::schema::RETENTION_DAYS;
 use crate::schema::RefclockLock;
@@ -758,6 +759,11 @@ impl Batch<'_> {
             )?;
         }
         Ok(deleted)
+    }
+
+    /// Record where `device` is, in whole degrees.
+    pub fn receiver_place(&self, device: &str, latitude: i64, longitude: i64) -> Result<()> {
+        self.set_meta(RECEIVER_PLACE, &format!("{device} {latitude} {longitude}"))
     }
 
     /// Record how many days of rows are kept, for the view; 0 keeps all.

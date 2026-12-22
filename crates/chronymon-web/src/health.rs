@@ -274,12 +274,18 @@ pub(crate) fn gnss(path: &Path, query: &str) -> Result<Value> {
 /// The most track points sent for the sky plot.
 const MOST_TRACK_POINTS: usize = 20_000;
 
-/// `/api/sky?from=&to=`: each receiver's satellites now, where they are
-/// and their signal, and their tracks across the sky over the range.
+/// How long before a satellite's place now its earlier place is taken
+/// from, seconds: far enough along its orbit to tell the orbit's plane.
+const EARLIER: i64 = 600;
+
+/// `/api/sky?from=&to=`: each receiver's satellites now, where they are,
+/// where they were [`EARLIER`], and their signal; their tracks across
+/// the sky over the range; and the receiver's place, in whole degrees.
 pub(crate) fn sky(path: &Path, query: &str) -> Result<Value> {
     let (from, to) = range(query)?;
     api::read_database(path, |reader| {
-        let rows = reader.satellites(from, to)?;
+        // The range, and back far enough for an earlier place.
+        let rows = reader.satellites(from.min(to - EARLIER as f64 * 2.0), to)?;
         let mut devices: Vec<&str> = rows.iter().map(|r| r.device.as_str()).collect();
         devices.sort_unstable();
         devices.dedup();
@@ -288,6 +294,19 @@ pub(crate) fn sky(path: &Path, query: &str) -> Result<Value> {
             .map(|device| {
                 let mine: Vec<&SatelliteRow> = rows.iter().filter(|r| r.device == device).collect();
                 let newest = mine.iter().map(|r| r.at).max().unwrap_or(0);
+                let earlier_at = newest - EARLIER * 1_000_000_000;
+                let earlier = |s: &SatelliteRow| {
+                    mine.iter()
+                        .filter(|r| {
+                            r.constellation == s.constellation
+                                && r.svid == s.svid
+                                && r.at <= earlier_at
+                                && r.azimuth.is_some()
+                                && r.elevation.is_some()
+                        })
+                        .max_by_key(|r| r.at)
+                        .map(|r| json!([r.azimuth, r.elevation]))
+                };
                 let now: Vec<Value> = mine
                     .iter()
                     .filter(|r| r.at == newest)
@@ -299,16 +318,18 @@ pub(crate) fn sky(path: &Path, query: &str) -> Result<Value> {
                             "elevation": r.elevation,
                             "snr": r.snr,
                             "used": r.used,
+                            "earlier": earlier(r),
                         })
                     })
                     .collect();
+                let from_stored = (from * 1e9) as i64;
                 let placed: Vec<&&SatelliteRow> = mine
                     .iter()
-                    .filter(|r| r.azimuth.is_some() && r.elevation.is_some())
+                    .filter(|r| r.at >= from_stored && r.azimuth.is_some() && r.elevation.is_some())
                     .collect();
-                let tracks: Vec<[Option<f64>; 3]> = thinned_to(&placed, MOST_TRACK_POINTS)
+                let tracks: Vec<Value> = thinned_to(&placed, MOST_TRACK_POINTS)
                     .into_iter()
-                    .map(|r| [r.azimuth, r.elevation, r.snr])
+                    .map(|r| json!([r.azimuth, r.elevation, r.snr, r.constellation]))
                     .collect();
                 json!({
                     "device": device,
@@ -318,7 +339,8 @@ pub(crate) fn sky(path: &Path, query: &str) -> Result<Value> {
                 })
             })
             .collect();
-        Ok(json!({ "from": from, "to": to, "receivers": receivers }))
+        let place = reader.receiver_place()?.map(|(lat, lon)| json!([lat, lon]));
+        Ok(json!({ "from": from, "to": to, "place": place, "receivers": receivers }))
     })
 }
 

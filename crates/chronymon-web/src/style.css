@@ -281,12 +281,22 @@ dialog#fit-dialog::backdrop { background: rgb(0 0 0 / 0.6); }
 pre.tempcomp { margin: 0; overflow-x: auto; padding: 10px 84px 10px 12px; background: var(--bg);
                border: 1px solid var(--line); border-radius: 6px; line-height: 1.5; }
 
-/* Health: the sky plot beside each satellite's signal. */
-.sky-row { display: flex; flex-wrap: wrap; gap: 24px; align-items: flex-start; }
-.sky-row svg { max-width: 100%; height: auto; }
-.sky-row p { max-width: 360px; }
-.sat-bars { display: flex; align-items: flex-end; gap: 4px; height: 220px; padding-top: 16px; overflow-x: auto; }
-.sat-bar { display: flex; flex-direction: column; align-items: center; justify-content: flex-end; height: 100%; min-width: 26px; }
-.sat-fill { width: 18px; background: var(--accent); border-radius: 3px 3px 0 0; min-height: 1px; }
-.sat-value, .sat-label { font-size: 10px; color: var(--dim); font-variant-numeric: tabular-nums; }
-.sat-label { margin-top: 4px; }
+/* GPS: the orbits beside the sky, a card per satellite. */
+.gps-views { display: grid; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); gap: 24px; align-items: start; }
+@media (max-width: 900px) { .gps-views { grid-template-columns: minmax(0, 1fr); } }
+.gps-views h2 .muted { font-weight: normal; font-size: 13px; margin-left: 8px; }
+.gps-views svg { width: 100%; max-width: 420px; height: auto; display: block; margin: 0 auto; }
+.globe { min-height: 320px; border-radius: 8px; background: radial-gradient(circle at 50% 45%, #182235, var(--bg) 70%);
+         overflow: hidden; cursor: grab; touch-action: none; }
+.globe:active { cursor: grabbing; }
+.globe p { padding: 16px; }
+.legend { display: flex; flex-wrap: wrap; gap: 6px 18px; margin-top: 12px; font-size: 13px; }
+.legend .dot { display: inline-block; width: 10px; height: 10px; border-radius: 50%; margin-right: 6px; vertical-align: -1px; }
+.sat-cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(92px, 1fr)); gap: 8px; }
+.sat-card { display: flex; flex-direction: column; gap: 6px; padding: 8px 10px; border-radius: 6px;
+            border: 1px solid color-mix(in srgb, var(--c) 35%, transparent); background: var(--bg); opacity: 0.55; }
+.sat-card.used { opacity: 1; border-color: var(--c); background: color-mix(in srgb, var(--c) 10%, var(--bg)); }
+.sat-name { font-weight: 600; color: var(--c); }
+.sat-meter { height: 4px; border-radius: 2px; background: var(--line); overflow: hidden; }
+.sat-meter span { display: block; height: 100%; background: var(--c); border-radius: 2px; }
+.sat-snr { font-size: 12px; color: var(--dim); font-variant-numeric: tabular-nums; }

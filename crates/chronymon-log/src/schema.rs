@@ -298,6 +298,10 @@ pub(crate) const PRUNED: [&str; 16] = [
     "client_counts",
 ];
 
+/// The `meta` key of where gpsd's receiver is, in whole degrees,
+/// `device latitude longitude`; none before a fix.
+pub(crate) const RECEIVER_PLACE: &str = "receiver_place";
+
 /// The `meta` key of the days of rows kept, as chronymond was last told;
 /// none or 0 keeps all.
 pub(crate) const RETENTION_DAYS: &str = "retention_days";

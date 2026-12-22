@@ -585,7 +585,13 @@ directly.  In this order, each its own change:
    `-n`, so connecting starts nothing that was not running.  gpsd's PPS
    messages, a cross-check on the kernel's count, are deferred: on
    apu-0 the pulse goes to the NIC's pin, not to gpsd, which so has
-   none to report.  The Refclocks page charts each receiver's
+   none to report.  TPV's latitude and longitude are kept rounded to
+   whole degrees, in `meta` (`receiver_place`), written when they
+   change: enough to draw the satellites in their orbits on the GPS
+   page, too coarse to say where the antenna is, as a dashboard open to
+   the internet would otherwise.  SKY's satellites each, in
+   `gnss_satellite`, at most once a minute: a track across the sky,
+   and a place ten minutes back for an orbit's plane.  The Refclocks page charts each receiver's
    satellites used and seen, PDOP and TDOP, and shades `fix_lost` to
    `fix_regained` and `gpsd_down` to `gpsd_up`.
 4. **Steps seen on the clock**, beside `makestep`'s rule: the

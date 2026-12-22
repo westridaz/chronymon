@@ -67,7 +67,7 @@ const DOP_STEP: f64 = 0.1;
 /// change of fix mode or status is written at once.
 const SKY_EVERY: f64 = 60.0;
 /// How often each satellite's place and signal is written, seconds.
-const SATELLITES_EVERY: f64 = 300.0;
+const SATELLITES_EVERY: f64 = 60.0;
 
 /// What gpsd's own trouble, unreachable, is of: what the web view takes
 /// the owner of a `gpsd_` event's span to be.
@@ -117,6 +117,9 @@ enum Message {
         device: String,
         mode: i64,
         status: Option<i64>,
+        /// Its latitude and longitude, rounded to whole degrees: where on
+        /// the globe, not where the house is.
+        place: Option<(i64, i64)>,
     },
     /// A SKY that lists its satellites: a device's satellites used and
     /// seen and its dilutions of precision, and its satellites by
@@ -164,6 +167,25 @@ fn constellation(satellite: &Value) -> &'static str {
         301..=336 => "Galileo",
         _ => "other",
     }
+}
+
+/// A TPV's latitude and longitude rounded to whole degrees, about
+/// 100 km: enough to place the receiver on a globe and its satellites
+/// in their orbits, and never the receiver's own place, which a
+/// dashboard open to the internet would show.
+fn rounded_place(report: &Value) -> Option<(i64, i64)> {
+    let degrees = |name: &str| {
+        report
+            .get(name)
+            .and_then(Value::as_f64)
+            .filter(|d| d.is_finite())
+    };
+    let (lat, lon) = (degrees("lat")?, degrees("lon")?);
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "rounded degrees, within +-180"
+    )]
+    Some((lat.round() as i64, lon.round() as i64))
 }
 
 /// A SKY's satellites each: its constellation, number (`svid`, or the
@@ -241,6 +263,7 @@ fn message(line: &str) -> Option<Message> {
             device,
             mode: integer("mode")?,
             status: integer("status"),
+            place: rounded_place(&report),
         }),
         // A SKY of dilutions alone can disagree with one that lists
         // satellites, so only the latter is taken.
@@ -321,6 +344,10 @@ struct Device {
     /// written.
     satellites: Vec<GnssSatellite>,
     satellites_at: Option<f64>,
+    /// Its place in whole degrees, from its last TPV with one, and the
+    /// place last written.
+    place: Option<(i64, i64)>,
+    place_written: Option<(i64, i64)>,
     /// When its last TPV came, in seconds.
     tpv_at: f64,
     /// The row last written, and when, in seconds.
@@ -457,6 +484,12 @@ impl Gpsd {
                 batch.gnss_constellations(at, name, &device.constellations)?;
                 device.constellations_at = Some(now);
             }
+            if device.place.is_some() && device.place != device.place_written {
+                if let Some((lat, lon)) = device.place {
+                    batch.receiver_place(name, lat, lon)?;
+                }
+                device.place_written = device.place;
+            }
             // A track across the sky needs no finer than this.
             if !device.satellites.is_empty()
                 && device
@@ -516,10 +549,14 @@ impl Gpsd {
                 device: name,
                 mode,
                 status,
+                place,
             } => {
                 let device = self.devices.entry(name.clone()).or_default();
                 device.tpv = Some((mode, status));
                 device.tpv_at = now;
+                if place.is_some() {
+                    device.place = place;
+                }
                 if let Some(kind) = device.observe_fix(has_fix(mode, status)) {
                     let status = status.map_or_else(|| "-".to_owned(), |s| s.to_string());
                     journal.push((kind, format!("{name}: mode {mode}, status {status}")));
@@ -559,7 +596,20 @@ mod tests {
             device: ACM.to_owned(),
             mode,
             status,
+            place: None,
         }
+    }
+
+    #[test]
+    fn rounds_the_place_to_whole_degrees() {
+        let report: Value =
+            serde_json::from_str(r#"{"class":"TPV","mode":3,"lat":52.3712,"lon":4.8967}"#)
+                .expect("JSON");
+        assert_eq!(rounded_place(&report), Some((52, 5)));
+        let southwest: Value =
+            serde_json::from_str(r#"{"lat":-33.86,"lon":-151.21}"#).expect("JSON");
+        assert_eq!(rounded_place(&southwest), Some((-34, -151)));
+        assert_eq!(rounded_place(&serde_json::json!({"mode": 1})), None);
     }
 
     #[test]

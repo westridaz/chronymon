@@ -41,7 +41,8 @@
 
 # gpsd's address, host[:port], port 2947 by default, to record its
 # receivers' fix, satellites and dilutions of precision, and their
-# satellites and signal by constellation, on the Health page.  gpsd must run
+# satellites and signal by constellation, and its place to the nearest
+# degree, on the GPS page.  gpsd must run
 # with -n, as it does for chronyd.  None by default.
 #CHRONYMOND_GPSD=localhost
 

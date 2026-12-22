@@ -12,8 +12,8 @@ them in a browser.
 | ![Temperature: the clock's frequency against the temperature, with linear and quadratic fits](docs/images/web-temperature.png) | ![Fit tempcomp: linear and quadratic tempcomp lines for chrony.conf](docs/images/web-temperature-fit.png) |
 | **Distribution** | **Traffic** |
 | ![Distribution: a histogram and percentiles of the offset](docs/images/web-distribution.png) | ![Traffic: NTP requests received, responses sent and dropped, and requests to sources](docs/images/web-traffic.png) |
-| **Health** | |
-| ![Health: GPS fix, satellites and signal by constellation, the NTP Pool score, and the host](docs/images/web-health.png) | |
+| **GPS** | **Health** |
+| ![GPS: the satellites in their orbits around the Earth, the sky seen from the antenna, a card per satellite, and the fix](docs/images/web-gps.png) | ![Health: the NTP Pool score, availability, and the host](docs/images/web-health.png) |
 
 ![Kiosk: the clock's state and the time in large type, sources, events and a day of charts](docs/images/web-kiosk.png)
 
@@ -31,7 +31,7 @@ arm64 `.deb` from this fork's
     sudo apt install ./chronymon_<version>_arm64.deb
 
 This is Fournine's fork of
-[chronymon](https://github.com/charlieh0tel/chronymon), with Traffic
+[chronymon](https://github.com/charlieh0tel/chronymon), with GPS, Traffic
 and Health pages, Prometheus metrics and more; its releases are
 GitHub pre-releases, not in the upstream APT repository.
 

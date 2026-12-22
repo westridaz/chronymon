@@ -49,6 +49,7 @@ use crate::error::Result;
 use crate::schema::CHRONY_CONFIG_ERROR;
 use crate::schema::COMMIT_INTERVAL;
 use crate::schema::POOL_ADDRESS;
+use crate::schema::RECEIVER_PLACE;
 use crate::schema::REFCLOCK_LOCKS;
 use crate::schema::RETENTION_DAYS;
 use crate::schema::RefclockLock;
@@ -2463,6 +2464,17 @@ impl Reader {
                 })
             },
         )
+    }
+
+    /// Where gpsd's receiver is, in whole degrees: latitude and
+    /// longitude, if it has had a fix.
+    pub fn receiver_place(&self) -> Result<Option<(i64, i64)>> {
+        Ok(self.meta(RECEIVER_PLACE)?.and_then(|text| {
+            let mut words = text.rsplitn(3, ' ');
+            let longitude = words.next()?.parse().ok()?;
+            let latitude = words.next()?.parse().ok()?;
+            Some((latitude, longitude))
+        }))
     }
 
     /// How many days of measurements chronymond keeps, as last told;

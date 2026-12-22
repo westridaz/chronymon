@@ -1,0 +1,261 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>chronymon: GPS</title>
+
+<link rel="stylesheet"
+      href="https://cdn.jsdelivr.net/npm/uplot@1.6.32/dist/uPlot.min.css"
+      integrity="sha384-IfV0B7MIOYuO95kO9G5ySKPz/85zqFNOAs8iy4tkK5zd9izhJAB8b7lHrwYqqmYE"
+      crossorigin="anonymous">
+
+<link rel="stylesheet" href="/style.css">
+
+<div class="panel" id="status"><span class="muted">connecting...</span></div>
+
+<nav class="panel nav">
+  <a href="/">Live</a>
+  <a href="/sources">Sources</a>
+  <a href="/gps" aria-current="page">GPS</a>
+  <a href="/traffic">Traffic</a>
+  <a href="/health">Health</a>
+  <a href="/refclocks">Refclocks</a>
+  <a href="/temperature">Temperature</a>
+  <a href="/journal">Journal</a>
+  <a href="/distribution">Distribution</a>
+</nav>
+
+<div class="panel">
+  <div class="controls">
+    <span class="grow"></span>
+    <span id="ranges"></span>
+  </div>
+</div>
+
+<div class="panel" id="views-panel">
+  <div class="gps-views">
+    <section>
+      <h2>Orbits <span class="muted" id="counts"></span></h2>
+      <div id="globe" class="globe"></div>
+      <p class="muted">Drag to turn, scroll to zoom.  Each satellite where it is in its orbit, from the
+        receiver's place to the nearest degree; heights drawn squeezed.  Lines join the receiver to
+        the satellites in use.</p>
+    </section>
+    <section>
+      <h2>Sky</h2>
+      <div id="sky"></div>
+      <p class="muted">Seen from the antenna, north up, the horizon the outer ring.  Bright: in use;
+        faint: seen only.  The dots are this range's tracks, missing where the view is blocked.</p>
+    </section>
+  </div>
+  <div class="legend" id="legend"></div>
+</div>
+
+<div class="panel" id="cards-panel">
+  <h2 id="cards-title">Satellites</h2>
+  <div class="sat-cards" id="cards"></div>
+  <p class="muted">Signal in dB-Hz: over 35 good, under 25 weak.  Dim cards are seen but not used.</p>
+</div>
+
+<div class="panel">
+  <h2>Receiver</h2>
+  <div id="gps"><span class="muted">loading...</span></div>
+</div>
+
+<footer id="colophon"></footer>
+
+<script type="importmap">
+{
+  "imports": {
+    "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.min.js",
+    "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"
+  }
+}
+</script>
+<script src="https://cdn.jsdelivr.net/npm/uplot@1.6.32/dist/uPlot.iife.min.js"
+        integrity="sha384-Gx3t0zdBAuQOuvvmaLZj7HKEiSgWTAs+VdtNY7wt19QDPTDQjFIwAuXDj0zeN00c"
+        crossorigin="anonymous"></script>
+<script src="/common.js"></script>
+<script src="/charts.js"></script>
+<script>
+"use strict";
+
+readRange(86400);
+
+const CHART_HEIGHT = 200;
+let charts = [];
+
+const fixedTo = (places) => (v) => (v == null ? "--" : v.toFixed(places));
+
+// A fix's tone: none is bad news for a stratum 1.
+const fixTone = (r) => (r.mode >= 2 || r.status === 7 ? "" : "warn");
+const dbhz = (v) => (v == null ? "--" : `${v.toFixed(1)} dB-Hz`);
+
+function receiver(r, n) {
+  const tiles = [
+    { k: `fix, ${esc(r.device)}`, v: r.fix, tone: fixTone(r) },
+    { k: "satellites used / seen", v: `${r.used ?? "--"} / ${r.seen ?? "--"}` },
+    { k: "mean signal, used", v: dbhz(r.snr_used_mean), hint: "carrier-to-noise density of the satellites in use" },
+    { k: "PDOP / TDOP", v: `${r.pdop?.toFixed(1) ?? "--"} / ${r.tdop?.toFixed(1) ?? "--"}` },
+  ].map(statTile).join("");
+  const rows = r.constellations
+    .map((c) => `<tr><td>${esc(c.name)}</td><td>${c.used}</td><td>${c.seen}</td>` +
+      `<td>${esc(dbhz(c.snr_used_mean))}</td><td>${esc(dbhz(c.snr_mean))}</td></tr>`)
+    .join("");
+  const table = rows
+    ? `<table class="numbers" style="margin-top: 10px"><thead><tr><th>Constellation</th><th>Used</th><th>Seen</th>` +
+      `<th>Signal, used</th><th>Signal, all</th></tr></thead><tbody>${rows}</tbody></table>`
+    : `<p class="muted">no satellites by constellation yet</p>`;
+  return `<div class="readings">${tiles}</div>${table}` +
+    `<div id="gps-sats-${n}" style="margin-top: 14px"></div><div id="gps-snr-${n}"></div>`;
+}
+
+// Each constellation's color, in an order checked for color-blind
+// readers, and its letter, as receivers and RINEX name them.
+const COLORS = {
+  GPS: "#3b9fe0", Galileo: "#22a356", GLONASS: "#e45aa0", BeiDou: "#b89a1a", SBAS: "#9a7cf0", QZSS: "#e0702a",
+};
+const OTHER = "#8b929c";
+const LETTERS = { GPS: "G", SBAS: "S", Galileo: "E", BeiDou: "C", QZSS: "J", GLONASS: "R", NavIC: "I", IMES: "M" };
+const colorOf = (c) => COLORS[c] ?? OTHER;
+const nameOf = (s) => `${LETTERS[s.constellation] ?? "?"}${s.svid}`;
+
+// The signal that fills a bar, dB-Hz.
+const SNR_FULL = 50;
+const SKY_SIZE = 360;
+
+function skyPlace(azimuth, elevation) {
+  const c = SKY_SIZE / 2;
+  const r = ((c - 24) * (90 - elevation)) / 90;
+  const a = (azimuth * Math.PI) / 180;
+  return [c + r * Math.sin(a), c - r * Math.cos(a)];
+}
+
+function skyPlot(r) {
+  const c = SKY_SIZE / 2;
+  const rings = [0, 30, 60]
+    .map((el) => `<circle cx="${c}" cy="${c}" r="${((c - 24) * (90 - el)) / 90}" fill="none" stroke="var(--line)"/>` +
+      `<text x="${c + 3}" y="${c - ((c - 24) * (90 - el)) / 90 + 12}" font-size="10" fill="var(--dim)">${el}°</text>`)
+    .join("");
+  const compass = [["N", 0], ["E", 90], ["S", 180], ["W", 270]]
+    .map(([name, az]) => {
+      const [x, y] = skyPlace(az, -12);
+      return `<text x="${x}" y="${y + 4}" text-anchor="middle" font-size="12" fill="var(--dim)">${name}</text>`;
+    })
+    .join("");
+  const tracks = r.tracks
+    .map(([az, el, , constellation]) => {
+      const [x, y] = skyPlace(az, el);
+      return `<circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="1.4" fill="${colorOf(constellation)}" fill-opacity="0.35"/>`;
+    })
+    .join("");
+  const now = r.satellites
+    .filter((s) => s.azimuth != null && s.elevation != null)
+    .sort((a, b) => a.used - b.used)
+    .map((s) => {
+      const [x, y] = skyPlace(s.azimuth, s.elevation);
+      const tip = `${s.constellation} ${s.svid}: ${s.snr == null ? "no signal" : s.snr + " dB-Hz"}, ${s.used ? "used" : "not used"}`;
+      return `<g><title>${esc(tip)}</title>` +
+        `<circle cx="${x}" cy="${y}" r="12" fill="${colorOf(s.constellation)}" fill-opacity="${s.used ? 0.9 : 0.2}" ` +
+        `stroke="${colorOf(s.constellation)}" stroke-width="${s.used ? 2 : 1.5}"/>` +
+        `<text x="${x}" y="${y + 3.5}" text-anchor="middle" font-size="9" fill="${s.used ? "#0b0d10" : "var(--text)"}">${esc(nameOf(s))}</text></g>`;
+    })
+    .join("");
+  return `<svg viewBox="0 0 ${SKY_SIZE} ${SKY_SIZE}" width="${SKY_SIZE}" height="${SKY_SIZE}" role="img" ` +
+    `aria-label="Sky plot of ${esc(r.device)}'s satellites">${rings}${compass}${tracks}${now}</svg>`;
+}
+
+// A card per satellite: in use first, then by signal.
+function cards(r) {
+  return [...r.satellites]
+    .sort((a, b) => b.used - a.used || (b.snr ?? -1) - (a.snr ?? -1) || a.svid - b.svid)
+    .map((s) => {
+      const fill = s.snr == null ? 0 : Math.min(100, (100 * s.snr) / SNR_FULL);
+      const where = s.elevation == null ? "" : `, elevation ${s.elevation}°, azimuth ${s.azimuth}°`;
+      return `<div class="sat-card${s.used ? " used" : ""}" style="--c:${colorOf(s.constellation)}" ` +
+        `title="${esc(`${s.constellation} ${s.svid}: ${s.used ? "used" : "not used"}${where}`)}">` +
+        `<span class="sat-name">${esc(nameOf(s))}</span>` +
+        `<span class="sat-meter"><span style="width:${fill.toFixed(0)}%"></span></span>` +
+        `<span class="sat-snr">${s.snr == null ? "--" : Math.round(s.snr)}</span></div>`;
+    })
+    .join("");
+}
+
+function legend(r) {
+  const present = [...new Set(r.satellites.map((s) => s.constellation))].sort(
+    (a, b) => Object.keys(LETTERS).indexOf(a) - Object.keys(LETTERS).indexOf(b));
+  return [`<span><i class="dot" style="background:#fff"></i>receiver</span>`,
+    ...present.map((c) => {
+      const used = r.satellites.filter((s) => s.constellation === c && s.used).length;
+      const seen = r.satellites.filter((s) => s.constellation === c).length;
+      return `<span><i class="dot" style="background:${colorOf(c)}"></i>${esc(c)} ` +
+        `<span class="muted">${used}/${seen}</span></span>`;
+    })].join("");
+}
+
+let globeModule = null;
+
+async function load(signal) {
+  const q = new URLSearchParams();
+  setBounds(q, rangeBounds());
+  const [g, s] = await Promise.all([
+    ask("/api/gnss?" + q, signal, HISTORY_TIMEOUT),
+    ask("/api/sky?" + q, signal, HISTORY_TIMEOUT),
+  ]);
+  for (const c of charts) c.destroy();
+  charts = [];
+  $("gps").innerHTML = g.receivers.length
+    ? g.receivers.map(receiver).join("")
+    : `<p class="muted">no receiver: set CHRONYMOND_GPSD in /etc/default/chronymond to where gpsd listens</p>`;
+  const r = s.receivers[0];
+  $("views-panel").hidden = $("cards-panel").hidden = !r;
+  if (r) {
+    const used = r.satellites.filter((x) => x.used).length;
+    const words = `${used} used / ${r.satellites.length} tracked`;
+    $("counts").textContent = words;
+    $("cards-title").textContent = `Satellites, ${words}`;
+    $("sky").innerHTML = skyPlot(r);
+    $("cards").innerHTML = cards(r);
+    $("legend").innerHTML = legend(r);
+    globeModule ??= import("/globe.js");
+    globeModule
+      .then((m) => m.drawGlobe($("globe"), r, s.place, COLORS, LETTERS))
+      .catch(() => ($("globe").innerHTML = `<p class="muted">the orbital view did not load</p>`));
+  }
+  if (!haveUplot) return;
+  g.receivers.forEach((r, n) => {
+    const gx = g.t.map((t) => t + g.width / 2);
+    charts.push(rangeChart($(`gps-sats-${n}`), {
+      title: `Satellites, ${bucketWords(g.width)} buckets`,
+      series: [
+        { label: "used", stroke: TRACE, width: 2, value: (u, v) => fixedTo(1)(v) },
+        { label: "seen", stroke: MATE, width: 2, value: (u, v) => fixedTo(1)(v) },
+      ],
+      data: [gx, r.series.used, r.series.seen],
+      height: CHART_HEIGHT,
+      bounds: g,
+      format: fixedTo(0),
+    }));
+    charts.push(rangeChart($(`gps-snr-${n}`), {
+      title: "Mean signal of the satellites used",
+      series: [{ label: "signal", stroke: TRACE, width: 2, value: (u, v) => dbhz(v) }],
+      data: [gx, r.series.snr],
+      height: CHART_HEIGHT,
+      bounds: g,
+      format: (v) => (v == null ? "--" : `${v.toFixed(1)} dB-Hz`),
+      zero: false,
+    }));
+  });
+}
+
+rangeControl($("ranges"), soon);
+addEventListener("resize", soon);
+content({
+  floor: 60,
+  clear(why) {
+    for (const c of charts) c.destroy();
+    charts = [];
+    showHtml($("gps"), `<span class="muted">${esc(why)}</span>`);
+  },
+  load,
+});
+</script>

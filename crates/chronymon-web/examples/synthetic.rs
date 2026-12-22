@@ -119,6 +119,17 @@ const HEALTH_EVERY: i64 = 64;
 const CLIENTS_EVERY: i64 = 320;
 const POOL_EVERY: i64 = 960;
 const SATELLITES_EVERY: i64 = 320;
+
+/// The synthetic receiver's place, whole degrees: the Netherlands.
+const RECEIVER_PLACE: (i64, i64) = (52, 5);
+
+/// Geostationary SBAS satellites as seen from [`RECEIVER_PLACE`]: number,
+/// azimuth, elevation, signal.
+const SBAS_SKY: [(i64, f64, f64, f64); 3] = [
+    (123, 166.0, 30.0, 38.0),
+    (126, 148.0, 26.0, 36.0),
+    (136, 195.0, 29.0, 35.0),
+];
 const POOL_ADDRESS: &str = "2001:db8::123";
 /// Seconds between clock updates, and between each server's samples.
 const UPDATE_EVERY: i64 = 16;
@@ -661,8 +672,17 @@ fn main() -> Result<(), Box<dyn Error>> {
                             used: snr.is_some_and(|s| s > 28.0),
                         })
                     })
+                    .chain(SBAS_SKY.iter().map(|&(svid, azimuth, elevation, snr)| GnssSatellite {
+                        constellation: "SBAS".to_owned(),
+                        svid,
+                        azimuth: Some(azimuth),
+                        elevation: Some(elevation),
+                        snr: Some(snr),
+                        used: false,
+                    }))
                     .collect();
                 batch.gnss_satellites(at(second).expect("in range"), GNSS_DEVICE, &satellites)?;
+                batch.receiver_place(GNSS_DEVICE, RECEIVER_PLACE.0, RECEIVER_PLACE.1)?;
             }
             if recording && (second - start) % CLIENTS_EVERY == 0 {
                 let phase = (second as f64 % DAY) / DAY * TAU;

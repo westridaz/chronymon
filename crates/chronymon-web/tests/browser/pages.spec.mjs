@@ -10,6 +10,9 @@ import { BACKUPS_HOST, GPSD_STOPPED_HOST, MISSING, NTP_HOST } from "./playwright
 const PAGES = [
   { path: "/", name: "Live" },
   { path: "/sources", name: "Sources" },
+  { path: "/gps", name: "GPS" },
+  { path: "/traffic", name: "Traffic" },
+  { path: "/health", name: "Health" },
   { path: "/refclocks", name: "Refclocks" },
   { path: "/temperature", name: "Temperature" },
   { path: "/journal", name: "Journal" },

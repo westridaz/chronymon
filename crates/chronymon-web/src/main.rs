@@ -43,6 +43,10 @@ const JOURNAL: &str = include_str!("journal.html");
 const DISTRIBUTION: &str = include_str!("distribution.html");
 const TRAFFIC: &str = include_str!("traffic.html");
 const HEALTH: &str = include_str!("health.html");
+
+/// The GPS receiver: its fix, its satellites in their orbits and in the
+/// sky, and their signals.
+const GPS: &str = include_str!("gps.html");
 /// One screen for an unattended display: the clock's state in large
 /// type and its history, with nothing to click; or other pages in turn.
 const KIOSK: &str = include_str!("kiosk.html");
@@ -79,6 +83,9 @@ const STYLE: &str = include_str!("style.css");
 const COMMON: &str = include_str!("common.js");
 /// Axes, stacks and event marks.
 const CHARTS: &str = include_str!("charts.js");
+
+/// The GPS page's orbital view, a module the page imports.
+const GLOBE: &str = include_str!("globe.js");
 
 const HTML: &str = "text/html; charset=utf-8";
 const CSS: &str = "text/css; charset=utf-8";
@@ -185,10 +192,12 @@ fn main() -> Result<()> {
             "/distribution" => Response::ok(HTML, DISTRIBUTION.to_owned()),
             "/traffic" => Response::ok(HTML, TRAFFIC.to_owned()),
             "/health" => Response::ok(HTML, HEALTH.to_owned()),
+            "/gps" => Response::ok(HTML, GPS.to_owned()),
             "/kiosk" => Response::ok(HTML, KIOSK_SERVED.clone()),
             "/style.css" => Response::ok(CSS, STYLE.to_owned()),
             "/common.js" => Response::ok(JAVASCRIPT, COMMON.to_owned()),
             "/charts.js" => Response::ok(JAVASCRIPT, CHARTS.to_owned()),
+            "/globe.js" => Response::ok(JAVASCRIPT, GLOBE.to_owned()),
             "/api/about" => json(Ok(about(&cli))),
             "/api/status" => status(database),
             "/api/history" => json(api::history(database, query)),

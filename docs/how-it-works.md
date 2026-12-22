@@ -118,20 +118,39 @@ so on a busy server it is the recent clients, not all of them.  The
 Traffic page shows them.  Over UDP chronyd refuses `clients`, and
 nothing is counted.
 
+## GPS
+
+The GPS page shows gpsd's receiver (`CHRONYMOND_GPSD`):
+
+- **Orbits**: the Earth, the receiver on it, and each satellite in
+  view where it is in space, the satellites in use joined to the
+  receiver and their orbits drawn.  gpsd gives a satellite's azimuth
+  and elevation, not its place; each constellation flies at a known
+  height (GPS 26,560 km from the Earth's center, Galileo 29,600,
+  GLONASS 25,510, BeiDou's medium orbits 27,906, SBAS, QZSS and
+  BeiDou's geosynchronous ones 42,164), so it is where the line from
+  the antenna that way meets that sphere.  Its place ten minutes
+  earlier gives its orbit's plane.  The receiver's place is recorded
+  only to the nearest whole degree, about 100 km, from TPV's latitude
+  and longitude, so a page open to the internet never shows where the
+  antenna is; the view is right to about that.  Heights are drawn
+  squeezed.  three.js and the night-side Earth come from
+  cdn.jsdelivr.net; without them, or WebGL, the view says so.
+- **The sky**: every minute, each satellite's azimuth, elevation,
+  signal and use, from gpsd's SKY.  A sky plot draws where each is now,
+  colored by constellation, bright for the satellites in use, and its
+  tracks over the range: where they are missing, the antenna's view is
+  blocked.  A card per satellite gives its signal.
+- **The receiver**: its fix (a timing receiver's surveyed-in position
+  is a time fix), its satellites used and seen, by constellation
+  (gpsd's `gnssid`, or for an NMEA receiver without one, its PRN
+  ranges), and their mean signal-to-noise ratio in dB-Hz, a row a
+  minute.
+
 ## Health
 
-The Health page shows the host and its receivers:
+The Health page shows the host:
 
-- **GPS**, from gpsd (`CHRONYMOND_GPSD`): each receiver's fix (a
-  timing receiver's surveyed-in position is a time fix), its
-  satellites used and seen, by constellation (gpsd's `gnssid`, or for
-  an NMEA receiver without one, its PRN ranges), and their mean
-  signal-to-noise ratio in dB-Hz, a row a minute.
-- **The sky**: every 5 minutes, each satellite's azimuth, elevation,
-  signal and use, from gpsd's SKY.  A sky plot draws where each is now,
-  brighter for a stronger signal, and its tracks over the range: where
-  they are faint or missing, the antenna's view is blocked.  Bars give
-  each satellite's signal.
 - **The NTP Pool's score**, with `CHRONYMOND_POOL_ADDRESS` set to the
   address the pool knows this server by: fetched from
   `www.ntppool.org/scores/ADDRESS/json` every 15 minutes, on a thread
