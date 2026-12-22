@@ -1606,6 +1606,17 @@ test("GPS: the orbits, the sky and a card per satellite", async ({ page }) => {
   await expect(page.locator("#globe canvas, #globe p.muted").first()).toBeVisible();
 });
 
+test("GPS: the signal map shades the sky, red where the antenna is blocked", async ({ page }) => {
+  await page.goto("/gps");
+  await expect(page.locator("#sky svg")).toBeVisible();
+  await expect(page.locator("#sky path")).toHaveCount(0);
+  await page.locator("#mask").check();
+  await expect(page.locator("#sky-legend")).toContainText("seen but not heard");
+  expect(await page.locator("#sky path").count()).toBeGreaterThan(50);
+  // The synthetic antenna's wall, to the north-east, low down.
+  await expect(page.locator('#sky path[fill^="rgba(248, 113, 113"]').first()).toBeAttached();
+});
+
 test("GPS: rotation is on by default, whatever reduced motion says, and remembered off", async ({ browser }) => {
   const context = await browser.newContext({ reducedMotion: "reduce" });
   const page = await context.newPage();

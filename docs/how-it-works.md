@@ -167,6 +167,12 @@ The GPS page shows gpsd's receiver (`CHRONYMOND_GPSD`):
   colored by constellation, glowing for the satellites in use, and on
   request its tracks over the range: where they are missing, the
   antenna's view is blocked.  A card per satellite gives its signal.
+- **The signal map**, on request: the range's readings by where in
+  the sky, in cells of 10 degrees, each shaded by its mean signal, and
+  red where at least half the readings heard nothing.  Over a few
+  days every part of the sky the constellations cross is filled, so
+  what is dim or red is what the antenna does not see well: a wall, a
+  roof, a tree.  A cell with fewer than three readings is left out.
 - **The receiver**: its fix (a timing receiver's surveyed-in position
   is a time fix), its satellites used and seen, by constellation
   (gpsd's `gnssid`, or for an NMEA receiver without one, its PRN

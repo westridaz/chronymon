@@ -46,7 +46,8 @@
     </section>
     <section>
       <h2>Sky view <span class="live-word">(live)</span>
-        <label class="tracks-toggle"><input type="checkbox" id="tracks"> tracks</label></h2>
+        <label class="tracks-toggle"><input type="checkbox" id="mask"> signal map</label>
+        <label class="tracks-toggle tracks-next"><input type="checkbox" id="tracks"> tracks</label></h2>
       <div id="sky" class="gps-box"></div>
       <div class="legend" id="sky-legend"></div>
     </section>
@@ -128,7 +129,50 @@ function skyPlace(azimuth, elevation) {
   return [c + r * Math.sin(a), c - r * Math.cos(a)];
 }
 
-function skyPlot(r, tracks) {
+// The signal map: each cell of the sky the satellites crossed in the
+// range, brighter for a stronger mean signal, red where they were seen
+// but not heard.  Cells with fewer readings than this are left out, as
+// one pass says little.
+const MASK_FEWEST = 3;
+// The share of a cell's readings without a signal that marks it red.
+const MASK_UNHEARD = 0.5;
+
+// A cell of the sky, from azimuth `a` and elevation `e`, `size` degrees
+// on a side, as an SVG path.
+function skyCell(a, e, size) {
+  const c = SKY_SIZE / 2;
+  const radius = (el) => ((c - 24) * (90 - el)) / 90;
+  const point = (az, r) => {
+    const t = (az * Math.PI) / 180;
+    return `${(c + r * Math.sin(t)).toFixed(1)},${(c - r * Math.cos(t)).toFixed(1)}`;
+  };
+  const [outer, inner] = [radius(e), radius(Math.min(90, e + size))];
+  return `M${point(a, outer)}A${outer},${outer} 0 0 1 ${point(a + size, outer)}` +
+    `L${point(a + size, inner)}A${inner},${inner} 0 0 0 ${point(a, inner)}Z`;
+}
+
+function skyMask(mask) {
+  if (!mask) return "";
+  return mask.cells
+    .filter(([, , , readings]) => readings >= MASK_FEWEST)
+    .map(([a, e, snr, readings, unheard]) => {
+      const fill = unheard / readings >= MASK_UNHEARD || snr == null
+        ? "rgba(248, 113, 113, 0.35)"
+        : `rgba(56, 189, 248, ${(0.06 + 0.6 * strength(snr)).toFixed(2)})`;
+      const tip = `azimuth ${a}-${a + mask.cell}°, elevation ${e}-${Math.min(90, e + mask.cell)}°: ` +
+        `${snr == null ? "no signal" : snr.toFixed(1) + " dB-Hz mean"}, ${readings} readings, ${unheard} without a signal`;
+      return `<path d="${skyCell(a, e, mask.cell)}" fill="${fill}"><title>${esc(tip)}</title></path>`;
+    })
+    .join("");
+}
+
+// A signal's place between weak and strong, 0 to 1.
+const SNR_WEAK = 15;
+const SNR_STRONG = 45;
+const strength = (snr) =>
+  snr == null ? 0 : Math.min(1, Math.max(0, (snr - SNR_WEAK) / (SNR_STRONG - SNR_WEAK)));
+
+function skyPlot(r, tracks, mask) {
   const c = SKY_SIZE / 2;
   const radius = (el) => ((c - 24) * (90 - el)) / 90;
   const rings = [0, 30, 60]
@@ -165,7 +209,7 @@ function skyPlot(r, tracks) {
   const glow = `<defs><filter id="glow" x="-50%" y="-50%" width="200%" height="200%">` +
     `<feGaussianBlur stdDeviation="2.2" result="b"/><feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge></filter></defs>`;
   return `<svg viewBox="0 0 ${SKY_SIZE} ${SKY_SIZE}" role="img" ` +
-    `aria-label="Sky plot of ${esc(r.device)}'s satellites">${glow}${rings}${compass}${trail}${now}</svg>`;
+    `aria-label="Sky plot of ${esc(r.device)}'s satellites">${glow}${skyMask(mask)}${rings}${compass}${trail}${now}</svg>`;
 }
 
 // A card per satellite: in use first, then by signal.
@@ -206,10 +250,13 @@ function views(s) {
     const words = `${used} used / ${r.satellites.length} tracked`;
     $("counts").textContent = `${words} · Earth rotation: ${$("rotate").checked ? "live" : "paused"}`;
     $("cards-title").textContent = `Satellites (${words})`;
-    $("sky").innerHTML = skyPlot(r, $("tracks").checked);
+    $("sky").innerHTML = skyPlot(r, $("tracks").checked, rangeMask);
     $("cards").innerHTML = cards(r);
     $("globe-legend").innerHTML = legend(r, [swatch("Receiver", "#f87171")]);
-    $("sky-legend").innerHTML = legend(r, [], ["bright = used"]);
+    $("sky-legend").innerHTML = legend(r, [], ["bright = used"]) + (rangeMask
+      ? `<div class="legend-note">Signal map, this range: dim weak, bright strong, ` +
+        `<span style="color:#f87171">red</span> seen but not heard: where the antenna's view is blocked.</div>`
+      : "");
     $("cards-legend").innerHTML = legend(r);
     $("globe").hidden = !s.place;
     $("globe-note").hidden = !!s.place;
@@ -229,6 +276,9 @@ const LIVE_EVERY = 30000;
 const LIVE_SPAN = 1500;
 // The tracks over the range, from the last read of it, while asked for.
 let rangeTracks = [];
+// The signal map over the range, from the last read of it, while asked
+// for.
+let rangeMask = null;
 
 // The satellites now, from a short read; the range's, if that finds
 // none, as when chronymond has stopped recording.
@@ -244,10 +294,12 @@ async function load(signal) {
   const q = new URLSearchParams();
   setBounds(q, rangeBounds());
   const tracks = $("tracks").checked;
-  const [g, s] = await Promise.all([
+  const [g, s, mask] = await Promise.all([
     ask("/api/gnss?" + q, signal, HISTORY_TIMEOUT),
     tracks ? ask("/api/sky?" + q, signal, HISTORY_TIMEOUT) : skyNow(signal),
+    $("mask").checked ? ask("/api/skymask?" + q, signal, HISTORY_TIMEOUT) : null,
   ]);
+  rangeMask = mask;
   rangeTracks = tracks ? (s.receivers[0]?.tracks ?? []) : [];
   for (const c of charts) c.destroy();
   charts = [];
@@ -282,6 +334,7 @@ async function load(signal) {
 }
 
 $("tracks").addEventListener("change", soon);
+$("mask").addEventListener("change", soon);
 // Whether the Earth turns: on unless the reader turned it off here,
 // whatever the system's reduced-motion setting, as the reader asked.
 const ROTATE_KEY = "chronymon.gps.rotate";

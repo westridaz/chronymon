@@ -813,6 +813,19 @@ pub struct TopClientRow {
     pub local: bool,
 }
 
+/// One cell of the sky, as [`Reader::sky_mask`] gives it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SkyCell {
+    /// The cell's lowest azimuth and elevation, degrees.
+    pub azimuth: f64,
+    pub elevation: f64,
+    /// The mean signal of the readings that heard one, dB-Hz.
+    pub snr_mean: Option<f64>,
+    /// Readings in the cell, and of them those with no signal.
+    pub readings: i64,
+    pub unheard: i64,
+}
+
 /// chronyd's clients from one country, as last counted.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ClientCountryRow {
@@ -2476,6 +2489,45 @@ impl Reader {
                 })
             },
         )
+    }
+
+    /// The receivers' satellites' signal from `from` to `to`, unix
+    /// seconds, by where in the sky: azimuth and elevation in cells of
+    /// `step` degrees, each cell's mean signal where one was heard, and
+    /// how many readings it has and how many of them heard none.  A
+    /// cell readings cross often but hear little in is where the
+    /// antenna's view is blocked.
+    pub fn sky_mask(&self, from: f64, to: f64, step: f64) -> Result<Vec<SkyCell>> {
+        if !self.has_table("gnss_satellite")? || step <= 0.0 {
+            return Ok(Vec::new());
+        }
+        let (from, to, _) = Window {
+            from,
+            to,
+            points: MIN_POINTS,
+        }
+        .stored();
+        let mut statement = self.connection.prepare(
+            "SELECT CAST(azimuth / ?3 AS INTEGER) AS a, CAST(min(elevation, 89.999) / ?3 AS INTEGER) AS e,
+                    avg(snr), count(*), sum(snr IS NULL)
+             FROM gnss_satellite
+             WHERE at >= ?1 AND at <= ?2 AND azimuth IS NOT NULL AND elevation >= 0
+             GROUP BY a, e ORDER BY a, e",
+        )?;
+        Ok(statement
+            .query_map(params![from, to, step], |row| {
+                let azimuth: i64 = row.get(0)?;
+                let elevation: i64 = row.get(1)?;
+                #[expect(clippy::cast_precision_loss, reason = "cells within 360 degrees")]
+                Ok(SkyCell {
+                    azimuth: azimuth as f64 * step,
+                    elevation: elevation as f64 * step,
+                    snr_mean: row.get(2)?,
+                    readings: row.get(3)?,
+                    unheard: row.get(4)?,
+                })
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?)
     }
 
     /// The IP-to-country database clients were last placed by, as the
@@ -4778,5 +4830,57 @@ mod tests {
                 "{sql}: {plan:?}"
             );
         }
+    }
+
+    #[test]
+    fn the_sky_mask_averages_signal_by_cell() {
+        use crate::writer::GnssSatellite;
+        let mut database = Database::new("sky-mask");
+        let satellite = |azimuth: f64, elevation: f64, snr: Option<f64>| GnssSatellite {
+            constellation: "GPS".to_owned(),
+            svid: 1,
+            azimuth: Some(azimuth),
+            elevation: Some(elevation),
+            snr,
+            used: snr.is_some(),
+        };
+        database
+            .log
+            .write(|batch| {
+                let at = |n: i64| Timestamp::from_second(START + n * 60).expect("a time");
+                batch.gnss_satellites(
+                    at(0),
+                    "gps0",
+                    &[
+                        satellite(12.0, 34.0, Some(40.0)),
+                        satellite(18.0, 38.0, Some(30.0)),
+                    ],
+                )?;
+                batch.gnss_satellites(
+                    at(1),
+                    "gps0",
+                    &[satellite(45.0, 5.0, None), satellite(46.0, 6.0, Some(20.0))],
+                )?;
+                // Overhead counts in the top cell.
+                batch.gnss_satellites(at(2), "gps0", &[satellite(0.0, 90.0, Some(45.0))])
+            })
+            .expect("written");
+        #[expect(clippy::cast_precision_loss, reason = "test times")]
+        let cells = database
+            .reader()
+            .sky_mask(START as f64, (START + 600) as f64, 10.0)
+            .expect("read");
+        let flat: Vec<(f64, f64, Option<f64>, i64, i64)> = cells
+            .iter()
+            .map(|c| (c.azimuth, c.elevation, c.snr_mean, c.readings, c.unheard))
+            .collect();
+        assert_eq!(
+            flat,
+            [
+                (0.0, 80.0, Some(45.0), 1, 0),
+                (10.0, 30.0, Some(35.0), 2, 0),
+                (40.0, 0.0, Some(20.0), 2, 1)
+            ]
+        );
     }
 }

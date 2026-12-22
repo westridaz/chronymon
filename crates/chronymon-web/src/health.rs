@@ -345,6 +345,24 @@ pub(crate) fn sky(path: &Path, query: &str) -> Result<Value> {
     })
 }
 
+/// The sky mask's cells, degrees on a side.
+const SKY_CELL: f64 = 10.0;
+
+/// `/api/skymask?from=&to=`: the satellites' mean signal over the range
+/// by where in the sky, in cells of [`SKY_CELL`] degrees, each with its
+/// readings and those that heard nothing.
+pub(crate) fn sky_mask(path: &Path, query: &str) -> Result<Value> {
+    let (from, to) = range(query)?;
+    api::read_database(path, |reader| {
+        let cells: Vec<Value> = reader
+            .sky_mask(from, to, SKY_CELL)?
+            .into_iter()
+            .map(|c| json!([c.azimuth, c.elevation, c.snr_mean, c.readings, c.unheard]))
+            .collect();
+        Ok(json!({ "from": from, "to": to, "cell": SKY_CELL, "cells": cells }))
+    })
+}
+
 /// `/api/clients?from=&to=`: chronyd's clients counted over the range,
 /// the busiest, and the internet's by country as last counted; for the
 /// public view, the busiest from the internet alone, their addresses
