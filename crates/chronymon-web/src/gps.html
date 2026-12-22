@@ -34,7 +34,8 @@
 <div class="panel" id="views-panel">
   <div class="gps-views">
     <section>
-      <h2>3D orbital view <span class="live-word">(live)</span></h2>
+      <h2>3D orbital view <span class="live-word">(live)</span>
+        <label class="tracks-toggle"><input type="checkbox" id="rotate"> rotate</label></h2>
       <div id="globe" class="globe gps-box"></div>
       <p class="globe-note" id="globe-note" hidden>The receiver's place is not known, so its satellites cannot be
         placed in their orbits: gpsd's TPVs give no latitude and longitude, as a timing receiver's in its
@@ -203,7 +204,7 @@ function views(s) {
     r.tracks = rangeTracks;
     const used = r.satellites.filter((x) => x.used).length;
     const words = `${used} used / ${r.satellites.length} tracked`;
-    $("counts").textContent = `${words} · Earth rotation: live`;
+    $("counts").textContent = `${words} · Earth rotation: ${$("rotate").checked ? "live" : "paused"}`;
     $("cards-title").textContent = `Satellites (${words})`;
     $("sky").innerHTML = skyPlot(r, $("tracks").checked);
     $("cards").innerHTML = cards(r);
@@ -214,7 +215,7 @@ function views(s) {
     $("globe-note").hidden = !!s.place;
     if (s.place) globeModule ??= import("/globe.js");
     if (s.place) globeModule
-      .then((m) => m.drawGlobe($("globe"), r, s.place, COLORS, LETTERS))
+      .then((m) => m.drawGlobe($("globe"), r, s.place, COLORS, LETTERS, $("rotate").checked))
       .catch(() => ($("globe").innerHTML = `<p class="muted">the orbital view did not load</p>`));
   }
 }
@@ -281,9 +282,34 @@ async function load(signal) {
 }
 
 $("tracks").addEventListener("change", soon);
-// The views between the range's reads, while the tab is shown.
+// Whether the Earth turns: on unless the reader turned it off here,
+// whatever the system's reduced-motion setting, as the reader asked.
+const ROTATE_KEY = "chronymon.gps.rotate";
+try {
+  $("rotate").checked = localStorage.getItem(ROTATE_KEY) !== "off";
+} catch {
+  $("rotate").checked = true;
+}
+$("rotate").addEventListener("change", () => {
+  try {
+    localStorage.setItem(ROTATE_KEY, $("rotate").checked ? "on" : "off");
+  } catch {}
+  const words = $("counts").textContent.replace(/(live|paused)$/, $("rotate").checked ? "live" : "paused");
+  $("counts").textContent = words;
+  globeModule?.then((m) => m.rotateGlobe($("globe"), $("rotate").checked));
+});
+// The views between the range's reads, while the tab is shown; a read
+// still running when the next is due is let go.
+let liveRead = null;
 setInterval(() => {
-  if (!document.hidden) skyNow().then(views).catch(() => {});
+  if (document.hidden) return;
+  liveRead?.abort();
+  liveRead = new AbortController();
+  skyNow(liveRead.signal)
+    .then(views)
+    .catch((e) => {
+      if (!(e instanceof Superseded)) console.warn(`chronymon: GPS views not read: ${e.message}`);
+    });
 }, LIVE_EVERY);
 rangeControl($("ranges"), soon);
 addEventListener("resize", soon);

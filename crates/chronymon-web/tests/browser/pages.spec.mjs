@@ -1062,7 +1062,9 @@ test("Temperature: a fit not made says why, and with none there is nothing to fi
   await expect(page.locator("#figures")).toContainText("Quadratic: not fitted, the temperatures fill only 3 of 5");
   await page.locator("#fit").click();
   await expect(page.locator("#fits pre.tempcomp")).toHaveCount(1);
+  // unrouteAll takes the CDN's route too, which the next load needs.
   await page.unrouteAll();
+  await routeCdn(page);
   await tempcompFit(page, (got) => {
     got.fitted.fits = [];
     got.fitted.unfitted = [{ degree: 1, why: "narrow", filled: 2, of: 5 }, { degree: 2, why: "singular" }];
@@ -1556,6 +1558,50 @@ test("Kiosk: with no database, says so", async ({ page }) => {
   await page.goto(MISSING + "/kiosk");
   await expect(page.locator("#kiosk-mode")).toHaveText("no data");
   await expect(page.locator("#kiosk-update")).toContainText("no database");
+});
+
+test("GPS: the orbits, the sky and a card per satellite", async ({ page }) => {
+  await page.goto("/gps");
+  // The synthetic receiver's satellites: those in use bright.
+  const cards = page.locator("#cards .sat-card");
+  await expect(cards.first()).toBeVisible();
+  const total = await cards.count();
+  const used = await page.locator("#cards .sat-card.used").count();
+  expect(used).toBeGreaterThan(0);
+  await expect(page.locator("#counts")).toContainText(`${used} used / ${total} tracked`);
+  await expect(page.locator("#cards-title")).toHaveText(`Satellites (${used} used / ${total} tracked)`);
+  await expect(page.locator("#sky svg g")).toHaveCount(total);
+  await expect(page.locator("#sky-legend")).toContainText("bright = used");
+  await expect(page.locator("#globe-legend")).toContainText("Receiver");
+  // The place is known, so the globe is drawn, or says WebGL is off.
+  await expect(page.locator("#globe-note")).toBeHidden();
+  await expect(page.locator("#globe canvas, #globe p.muted").first()).toBeVisible();
+});
+
+test("GPS: rotation is on by default, whatever reduced motion says, and remembered off", async ({ browser }) => {
+  const context = await browser.newContext({ reducedMotion: "reduce" });
+  const page = await context.newPage();
+  await routeCdn(page);
+  await page.goto("/gps");
+  await expect(page.locator("#rotate")).toBeChecked();
+  await expect(page.locator("#counts")).toContainText("Earth rotation: live");
+  await page.locator("#rotate").uncheck();
+  await expect(page.locator("#counts")).toContainText("Earth rotation: paused");
+  await page.reload();
+  await expect(page.locator("#rotate")).not.toBeChecked();
+  await context.close();
+});
+
+// In real time: a fake clock runs out the page's requests' timeouts.
+test("GPS: the views are read again every 30 seconds", async ({ page }) => {
+  test.setTimeout(90000);
+  await page.goto("/gps");
+  await expect(page.locator("#cards .sat-card").first()).toBeVisible();
+  const redrawn = page.evaluate(
+    () => new Promise((done) => new MutationObserver(done).observe(document.getElementById("sky"), { childList: true })),
+  );
+  await page.waitForRequest((r) => r.url().includes("/api/sky?from="), { timeout: 40000 });
+  await redrawn;
 });
 
 test("Distribution: percentiles and a histogram", async ({ page }) => {

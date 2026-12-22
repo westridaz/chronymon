@@ -147,7 +147,7 @@ const globes = new WeakMap();
 // Draw `receiver`'s satellites around the Earth in `host`, the receiver
 // at `where`, [latitude, longitude] in whole degrees.  `colors` and
 // `letters` are by constellation.
-export async function drawGlobe(host, receiver, where, colors, letters) {
+export async function drawGlobe(host, receiver, where, colors, letters, turning = true) {
   let globe = globes.get(host);
   if (!globe) {
     if (!haveWebgl()) {
@@ -184,12 +184,13 @@ export async function drawGlobe(host, receiver, where, colors, letters) {
       .pathStroke("stroke")
       .pathTransitionDuration(0);
     const controls = globe.controls();
-    controls.autoRotate = !matchMedia("(prefers-reduced-motion: reduce)").matches;
+    controls.autoRotate = turning;
     controls.autoRotateSpeed = TURN;
     controls.enablePan = false;
     // Hold still while the reader drags it, and turn again after.
+    globe.turning = turning;
     controls.addEventListener("start", () => (controls.autoRotate = false));
-    controls.addEventListener("end", () => (controls.autoRotate = !matchMedia("(prefers-reduced-motion: reduce)").matches));
+    controls.addEventListener("end", () => (controls.autoRotate = globe.turning));
     new ResizeObserver(() => {
       const [w, h] = size();
       globe.width(w).height(h);
@@ -202,6 +203,14 @@ export async function drawGlobe(host, receiver, where, colors, letters) {
     globes.set(host, globe);
   }
   fill(globe, receiver, where, colors, letters);
+}
+
+// Turn the globe in `host`, or stop it.
+export function rotateGlobe(host, turning) {
+  const globe = globes.get(host);
+  if (!globe) return;
+  globe.turning = turning;
+  globe.controls().autoRotate = turning;
 }
 
 // Carry each satellite along its orbit from where it was last

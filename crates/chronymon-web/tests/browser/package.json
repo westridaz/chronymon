@@ -9,6 +9,8 @@
   },
   "devDependencies": {
     "@playwright/test": "1.63.0",
+    "globe.gl": "2.46.2",
+    "three-globe": "2.45.7",
     "uplot": "1.6.32"
   }
 }

@@ -1,21 +1,41 @@
-// uPlot from node_modules, at the version the pages ask jsdelivr for,
-// so the browser needs no network; anything else off this host fails.
+// What the pages ask jsdelivr for, from node_modules at the versions
+// they ask for, so the browser needs no network: uPlot, and for the GPS
+// page globe.gl and three-globe's night Earth.  Anything else off this
+// host fails.
 
 import { readFileSync } from "node:fs";
-import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 
-const require = createRequire(import.meta.url);
-const UPLOT = dirname(require.resolve("uplot/package.json"));
+// A package's directory: globe.gl's exports keep require.resolve from
+// its package.json.
+const packageDir = (name) => join(dirname(fileURLToPath(import.meta.url)), "node_modules", name);
 
-const CDN = /^https:\/\/cdn\.jsdelivr\.net\/npm\/uplot@1\.6\.32\/dist\/(.+)$/;
+// Each file served: the address the pages ask for, and where it is.
+const CDN = [
+  [/^https:\/\/cdn\.jsdelivr\.net\/npm\/uplot@1\.6\.32\/dist\/(.+)$/, (file) => join(packageDir("uplot"), "dist", file)],
+  [/^https:\/\/cdn\.jsdelivr\.net\/npm\/globe\.gl@2\.46\.2\/dist\/(.+)$/, (file) => join(packageDir("globe.gl"), "dist", file)],
+  [
+    /^https:\/\/cdn\.jsdelivr\.net\/npm\/three-globe@2\.45\.7\/example\/img\/(.+)$/,
+    (file) => join(packageDir("three-globe"), "example", "img", file),
+  ],
+];
+
+const CONTENT_TYPES = { css: "text/css", js: "application/javascript", jpg: "image/jpeg", png: "image/png" };
 
 export async function routeCdn(page) {
   await page.route(/^https?:\/\/(?!127\.0\.0\.1)/, async (route) => {
-    const match = CDN.exec(route.request().url());
-    if (!match) return route.abort();
-    const body = readFileSync(join(UPLOT, "dist", match[1]));
-    const contentType = match[1].endsWith(".css") ? "text/css" : "application/javascript";
-    return route.fulfill({ body, contentType });
+    const url = route.request().url();
+    for (const [pattern, path] of CDN) {
+      const match = pattern.exec(url);
+      if (!match) continue;
+      const contentType = CONTENT_TYPES[match[1].split(".").pop()] ?? "application/octet-stream";
+      return route.fulfill({
+        body: readFileSync(path(match[1])),
+        contentType,
+        headers: { "access-control-allow-origin": "*" },
+      });
+    }
+    return route.abort();
   });
 }

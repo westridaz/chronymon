@@ -125,7 +125,9 @@ The GPS page shows gpsd's receiver (`CHRONYMOND_GPSD`):
 - **3D orbital view**: the Earth at night, the receiver on it, and
   each satellite in view where it is in space, the satellites in use
   glowing, each with its last ten minutes as a trail and its orbit
-  drawn faint; the Earth turns, and holds still while dragged.  The
+  drawn faint; the Earth turns, and holds still while dragged.  A
+  rotate switch stops it, and is remembered in the browser; it is on
+  by default, even where the system asks for reduced motion.  The
   orbits, the sky and the cards are read again every 30 seconds,
   whatever the range's refresh, and between the minute's records each
   satellite is carried along its orbit at the rate it last moved.  gpsd gives a satellite's azimuth
