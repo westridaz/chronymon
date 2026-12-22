@@ -304,6 +304,12 @@ pre.tempcomp { margin: 0; overflow-x: auto; padding: 10px 84px 10px 12px; backgr
 @media (max-width: 900px) { .countries { grid-template-columns: minmax(0, 1fr); } }
 .globe-tip { font: 12px var(--font); background: #05090c; border: 1px solid #1f3a44; padding: 3px 6px; border-radius: 3px; }
 #countries-panel h2 .muted { font-weight: normal; font-size: 12px; margin-left: 8px; text-transform: none; letter-spacing: 0; }
+/* /gps?kiosk: no nav, controls, receiver panel or colophon, no scroll. */
+.gps-kiosk { overflow: hidden; }
+.gps-kiosk nav, .gps-kiosk #range-panel, .gps-kiosk #receiver-panel, .gps-kiosk #colophon,
+.gps-kiosk .cards-note, .gps-kiosk .tracks-toggle, .gps-kiosk #sat-detail { display: none; }
+.gps-kiosk .gps-box { height: calc(100vh - 470px); min-height: 280px; }
+.gps-kiosk .sat-card { pointer-events: none; }
 .tracks-toggle { margin-left: auto; font-size: 11px; font-weight: normal; color: var(--dim); text-transform: none;
                  letter-spacing: 0; display: flex; align-items: center; gap: 4px; }
 .tracks-toggle.tracks-next { margin-left: 10px; }
@@ -314,6 +320,10 @@ pre.tempcomp { margin: 0; overflow-x: auto; padding: 10px 84px 10px 12px; backgr
 .sat-card { display: flex; flex-direction: column; align-items: center; gap: 4px; padding: 5px 6px 4px;
             border-radius: 2px; background: #05090c; border: 1px solid color-mix(in srgb, var(--c) 35%, transparent);
             opacity: 0.6; }
+.sat-card { font: inherit; color: inherit; cursor: pointer; }
+.sat-card.picked { outline: 2px solid var(--c); outline-offset: 2px; opacity: 1; }
+.sat-card[aria-pressed="true"] { background: color-mix(in srgb, var(--c) 18%, #05090c); color: inherit; border-color: var(--c); }
+.sat-detail { margin-top: 14px; padding-top: 6px; border-top: 1px solid var(--line); }
 .sat-card.used { opacity: 1; border-color: var(--c); box-shadow: 0 0 6px color-mix(in srgb, var(--c) 45%, transparent); }
 .sat-name { font-size: 10px; color: color-mix(in srgb, var(--c) 70%, var(--dim)); }
 .sat-card.used .sat-name { color: var(--c); font-weight: 700; }

@@ -173,6 +173,14 @@ The GPS page shows gpsd's receiver (`CHRONYMOND_GPSD`):
   days every part of the sky the constellations cross is filled, so
   what is dim or red is what the antenna does not see well: a wall, a
   roof, a tree.  A cell with fewer than three readings is left out.
+- **One satellite**: a card clicked shows its signal and elevation
+  over the range, as two charts, with gaps where it was out of sight;
+  clicked again, or closed, it goes.
+
+`/gps?kiosk` is the GPS page for a display across a room, as `/kiosk`
+is the clock's: the orbits, the sky and the cards alone, without the
+nav, the range, the receiver's charts or the colophon, and no scroll.
+It reads the views every 30 seconds like the page.
 - **The receiver**: its fix (a timing receiver's surveyed-in position
   is a time fix), its satellites used and seen, by constellation
   (gpsd's `gnssid`, or for an NMEA receiver without one, its PRN

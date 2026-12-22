@@ -345,6 +345,34 @@ pub(crate) fn sky(path: &Path, query: &str) -> Result<Value> {
     })
 }
 
+/// The most points sent for one satellite's history.
+const MOST_HISTORY_POINTS: usize = 2_000;
+
+/// `/api/satellite?constellation=&svid=&from=&to=`: one satellite's
+/// signal, elevation and use over the range, thinned to at most
+/// [`MOST_HISTORY_POINTS`].
+pub(crate) fn satellite(path: &Path, query: &str) -> Result<Value> {
+    let (from, to) = range(query)?;
+    let constellation = chronymon_http::value(query, "constellation").unwrap_or_default();
+    let svid: i64 = chronymon_http::value(query, "svid")
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(-1);
+    api::read_database(path, |reader| {
+        let rows = reader.satellite_history(&constellation, svid, from, to)?;
+        let thinned = thinned_to(&rows, MOST_HISTORY_POINTS);
+        Ok(json!({
+            "from": from,
+            "to": to,
+            "constellation": constellation,
+            "svid": svid,
+            "t": thinned.iter().map(|r| seconds(r.at)).collect::<Vec<_>>(),
+            "snr": thinned.iter().map(|r| r.snr).collect::<Vec<_>>(),
+            "elevation": thinned.iter().map(|r| r.elevation).collect::<Vec<_>>(),
+            "used": thinned.iter().map(|r| r.used).collect::<Vec<_>>(),
+        }))
+    })
+}
+
 /// The sky mask's cells, degrees on a side.
 const SKY_CELL: f64 = 10.0;
 

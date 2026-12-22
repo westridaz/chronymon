@@ -24,7 +24,7 @@
   <a href="/distribution">Distribution</a>
 </nav>
 
-<div class="panel">
+<div class="panel" id="range-panel">
   <div class="controls">
     <span class="grow"></span>
     <span id="ranges"></span>
@@ -58,12 +58,21 @@
   <h2 id="cards-title">Satellites</h2>
   <div class="legend" id="cards-legend"></div>
   <div class="sat-cards" id="cards"></div>
-  <p class="muted">Signal in dB-Hz: over 35 good, under 25 weak.  Bright cards are in use.  The orbits are
+  <div id="sat-detail" class="sat-detail" hidden>
+    <div class="controls">
+      <h2 id="sat-detail-title"></h2>
+      <span class="grow"></span>
+      <button type="button" id="sat-detail-close">close</button>
+    </div>
+    <div id="sat-snr-chart"></div>
+    <div id="sat-elevation-chart"></div>
+  </div>
+  <p class="muted cards-note">Signal in dB-Hz: over 35 good, under 25 weak.  Bright cards are in use; click one for its history.  The orbits are
     placed from the receiver's place to the nearest degree, heights drawn squeezed; tracks are this
     range's, missing where the antenna's view is blocked.</p>
 </div>
 
-<div class="panel">
+<div class="panel" id="receiver-panel">
   <h2>Receiver</h2>
   <div id="gps"><span class="muted">loading...</span></div>
 </div>
@@ -79,6 +88,10 @@
 "use strict";
 
 readRange(86400);
+
+// `?kiosk`: the orbits, the sky and the cards alone, filling a display
+// across a room, as /kiosk does for the clock.
+if (new URLSearchParams(location.search).has("kiosk")) document.body.classList.add("gps-kiosk");
 
 const CHART_HEIGHT = 200;
 let charts = [];
@@ -219,14 +232,111 @@ function cards(r) {
     .map((s) => {
       const fill = s.snr == null ? 0 : Math.min(100, (100 * s.snr) / SNR_FULL);
       const where = s.elevation == null ? "" : `, elevation ${s.elevation}°, azimuth ${s.azimuth}°`;
-      return `<div class="sat-card${s.used ? " used" : ""}" style="--c:${colorOf(s.constellation)}" ` +
-        `title="${esc(`${s.constellation} ${s.svid}: ${s.used ? "used" : "not used"}${where}`)}">` +
+      const chosen = picked?.constellation === s.constellation && picked?.svid === s.svid;
+      return `<button type="button" class="sat-card${s.used ? " used" : ""}${chosen ? " picked" : ""}" ` +
+        `style="--c:${colorOf(s.constellation)}" data-constellation="${esc(s.constellation)}" data-svid="${s.svid}" ` +
+        `aria-pressed="${chosen}" title="${esc(`${s.constellation} ${s.svid}: ${s.used ? "used" : "not used"}${where}`)}">` +
         `<span class="sat-name">${esc(nameOf(s))}</span>` +
         `<span class="sat-meter"><span style="width:${fill.toFixed(0)}%"></span></span>` +
-        `<span class="sat-snr">${s.snr == null ? "--" : Math.round(s.snr)}</span></div>`;
+        `<span class="sat-snr">${s.snr == null ? "--" : Math.round(s.snr)}</span></button>`;
     })
     .join("");
 }
+
+// ------------------------------------------------------ one satellite
+//
+// A card clicked shows its satellite's signal and elevation over the
+// range, as two charts, their units being different.
+
+// Readings further apart than this, s, have the satellite out of sight
+// between them: chronymond records every minute, and did every five
+// before 1.5.2.
+const OUT_OF_SIGHT = 900;
+// The satellite whose history is shown; none before a card is clicked.
+let picked = null;
+let pickedCharts = [];
+let pickedRead = null;
+
+async function satelliteHistory() {
+  for (const c of pickedCharts) c.destroy();
+  pickedCharts = [];
+  $("sat-detail").hidden = !picked;
+  if (!picked) return;
+  $("sat-detail-title").textContent = `${picked.constellation} ${picked.svid} (${nameOf(picked)}), this range`;
+  pickedRead?.abort();
+  pickedRead = new AbortController();
+  const q = new URLSearchParams({ constellation: picked.constellation, svid: picked.svid });
+  setBounds(q, rangeBounds());
+  let h;
+  try {
+    h = await ask("/api/satellite?" + q, pickedRead.signal, HISTORY_TIMEOUT);
+  } catch (e) {
+    if (!(e instanceof Superseded)) $("sat-snr-chart").innerHTML = `<p class="muted">${esc(e.message)}</p>`;
+    return;
+  }
+  $("sat-snr-chart").innerHTML = "";
+  $("sat-elevation-chart").innerHTML = "";
+  if (!h.t.length) {
+    $("sat-snr-chart").innerHTML = `<p class="muted">not seen in this range</p>`;
+    return;
+  }
+  if (!haveUplot) return;
+  const color = colorOf(picked.constellation);
+  // A gap where it was out of sight, not a line across it: a null
+  // after each reading the next comes long after.
+  const t = [];
+  const snr = [];
+  const elevation = [];
+  h.t.forEach((at, i) => {
+    t.push(at);
+    snr.push(h.snr[i]);
+    elevation.push(h.elevation[i]);
+    if (i + 1 < h.t.length && h.t[i + 1] - at > OUT_OF_SIGHT) {
+      t.push(at + 1);
+      snr.push(null);
+      elevation.push(null);
+    }
+  });
+  pickedCharts.push(rangeChart($("sat-snr-chart"), {
+    title: "Signal",
+    series: [{ label: "signal", stroke: color, width: 2, value: (u, v) => dbhz(v) }],
+    data: [t, snr],
+    height: CHART_HEIGHT,
+    bounds: h,
+    format: (v) => (v == null ? "--" : `${v.toFixed(0)} dB-Hz`),
+    zero: false,
+  }));
+  pickedCharts.push(rangeChart($("sat-elevation-chart"), {
+    title: "Elevation",
+    series: [{ label: "elevation", stroke: color, width: 2, value: (u, v) => (v == null ? "--" : `${v}°`) }],
+    data: [t, elevation],
+    height: CHART_HEIGHT,
+    bounds: h,
+    format: (v) => (v == null ? "--" : `${v.toFixed(0)}°`),
+  }));
+}
+
+$("cards").addEventListener("click", (e) => {
+  const card = e.target.closest(".sat-card");
+  if (!card) return;
+  const choice = { constellation: card.dataset.constellation, svid: Number(card.dataset.svid) };
+  const again = picked?.constellation === choice.constellation && picked?.svid === choice.svid;
+  picked = again ? null : choice;
+  for (const c of $("cards").querySelectorAll(".sat-card")) {
+    const on = !again && c === card;
+    c.classList.toggle("picked", on);
+    c.setAttribute("aria-pressed", String(on));
+  }
+  satelliteHistory();
+});
+$("sat-detail-close").addEventListener("click", () => {
+  picked = null;
+  for (const c of $("cards").querySelectorAll(".sat-card.picked")) {
+    c.classList.remove("picked");
+    c.setAttribute("aria-pressed", "false");
+  }
+  satelliteHistory();
+});
 
 // The constellations present, in a fixed order.
 function present(r) {
@@ -307,6 +417,7 @@ async function load(signal) {
     ? g.receivers.map(receiver).join("")
     : `<p class="muted">no receiver: set CHRONYMOND_GPSD in /etc/default/chronymond to where gpsd listens</p>`;
   views(s);
+  satelliteHistory();
   if (!haveUplot) return;
   g.receivers.forEach((r, n) => {
     const gx = g.t.map((t) => t + g.width / 2);

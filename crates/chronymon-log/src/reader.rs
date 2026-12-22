@@ -2491,6 +2491,44 @@ impl Reader {
         )
     }
 
+    /// One satellite's readings from `from` to `to`, unix seconds, in
+    /// order: where it was, its signal and whether it was used.
+    pub fn satellite_history(
+        &self,
+        constellation: &str,
+        svid: i64,
+        from: f64,
+        to: f64,
+    ) -> Result<Vec<SatelliteRow>> {
+        if !self.has_table("gnss_satellite")? {
+            return Ok(Vec::new());
+        }
+        let (from, to, _) = Window {
+            from,
+            to,
+            points: MIN_POINTS,
+        }
+        .stored();
+        let mut statement = self.connection.prepare(
+            "SELECT at, device, constellation, svid, azimuth, elevation, snr, used FROM gnss_satellite
+             WHERE at >= ?1 AND at <= ?2 AND constellation = ?3 AND svid = ?4 ORDER BY at",
+        )?;
+        Ok(statement
+            .query_map(params![from, to, constellation, svid], |row| {
+                Ok(SatelliteRow {
+                    at: row.get(0)?,
+                    device: row.get(1)?,
+                    constellation: row.get(2)?,
+                    svid: row.get(3)?,
+                    azimuth: row.get(4)?,
+                    elevation: row.get(5)?,
+                    snr: row.get(6)?,
+                    used: row.get(7)?,
+                })
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+
     /// The receivers' satellites' signal from `from` to `to`, unix
     /// seconds, by where in the sky: azimuth and elevation in cells of
     /// `step` degrees, each cell's mean signal where one was heard, and

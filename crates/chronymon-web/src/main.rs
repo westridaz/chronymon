@@ -228,6 +228,7 @@ fn main() -> Result<()> {
             "/api/gnss" => json(health::gnss(database, query)),
             "/api/sky" => json(health::sky(database, query)),
             "/api/skymask" => json(health::sky_mask(database, query)),
+            "/api/satellite" => json(health::satellite(database, query)),
             "/metrics" => match metrics::metrics(database) {
                 Ok(text) => Response::ok(PROMETHEUS, text),
                 Err(e) => Response {

@@ -1617,6 +1617,31 @@ test("GPS: the signal map shades the sky, red where the antenna is blocked", asy
   await expect(page.locator('#sky path[fill^="rgba(248, 113, 113"]').first()).toBeAttached();
 });
 
+test("GPS: a card clicked shows its satellite's signal and elevation", async ({ page }) => {
+  await page.goto("/gps");
+  const card = page.locator("#cards .sat-card").first();
+  await card.click();
+  await expect(card).toHaveAttribute("aria-pressed", "true");
+  await expect(page.locator("#sat-detail")).toBeVisible();
+  await expect(page.locator("#sat-detail-title")).toContainText("this range");
+  await expect(page.locator("#sat-detail .uplot")).toHaveCount(2);
+  await card.click();
+  await expect(page.locator("#sat-detail")).toBeHidden();
+  await expect(card).toHaveAttribute("aria-pressed", "false");
+});
+
+test("GPS: ?kiosk is the views and the cards alone, without a scroll", async ({ page }) => {
+  await page.setViewportSize({ width: 1920, height: 1080 });
+  await page.goto("/gps?kiosk");
+  await expect(page.locator("#cards .sat-card").first()).toBeVisible();
+  for (const hidden of ["nav", "#range-panel", "#receiver-panel", "#colophon"]) {
+    await expect(page.locator(hidden)).toBeHidden();
+  }
+  await expect(page.locator("#views-panel")).toBeVisible();
+  const [height, viewport] = await page.evaluate(() => [document.documentElement.scrollHeight, innerHeight]);
+  expect(height).toBeLessThanOrEqual(viewport + 20);
+});
+
 test("GPS: rotation is on by default, whatever reduced motion says, and remembered off", async ({ browser }) => {
   const context = await browser.newContext({ reducedMotion: "reduce" });
   const page = await context.newPage();
