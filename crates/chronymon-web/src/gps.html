@@ -195,21 +195,12 @@ const legend = (r, before = [], after = []) =>
 
 let globeModule = null;
 
-async function load(signal) {
-  const q = new URLSearchParams();
-  setBounds(q, rangeBounds());
-  const [g, s] = await Promise.all([
-    ask("/api/gnss?" + q, signal, HISTORY_TIMEOUT),
-    ask("/api/sky?" + q, signal, HISTORY_TIMEOUT),
-  ]);
-  for (const c of charts) c.destroy();
-  charts = [];
-  $("gps").innerHTML = g.receivers.length
-    ? g.receivers.map(receiver).join("")
-    : `<p class="muted">no receiver: set CHRONYMOND_GPSD in /etc/default/chronymond to where gpsd listens</p>`;
+// The orbits, the sky and the cards, from a read of /api/sky.
+function views(s) {
   const r = s.receivers[0];
   $("views-panel").hidden = $("cards-panel").hidden = !r;
   if (r) {
+    r.tracks = rangeTracks;
     const used = r.satellites.filter((x) => x.used).length;
     const words = `${used} used / ${r.satellites.length} tracked`;
     $("counts").textContent = `${words} · Earth rotation: live`;
@@ -226,6 +217,43 @@ async function load(signal) {
       .then((m) => m.drawGlobe($("globe"), r, s.place, COLORS, LETTERS))
       .catch(() => ($("globe").innerHTML = `<p class="muted">the orbital view did not load</p>`));
   }
+}
+
+// How often the orbits, the sky and the cards are read again, ms,
+// whatever the range's refresh: chronymond records the satellites once a
+// minute, and the globe moves them along their orbits in between.
+const LIVE_EVERY = 30000;
+// How far back the live read goes, s: far enough for each satellite's
+// place ten minutes earlier.
+const LIVE_SPAN = 1500;
+// The tracks over the range, from the last read of it, while asked for.
+let rangeTracks = [];
+
+// The satellites now, from a short read; the range's, if that finds
+// none, as when chronymond has stopped recording.
+async function skyNow(signal) {
+  const s = await ask(`/api/sky?from=${Math.floor(Date.now() / 1000 - LIVE_SPAN)}`, signal, HISTORY_TIMEOUT);
+  if (s.receivers.length) return s;
+  const q = new URLSearchParams();
+  setBounds(q, rangeBounds());
+  return ask("/api/sky?" + q, signal, HISTORY_TIMEOUT);
+}
+
+async function load(signal) {
+  const q = new URLSearchParams();
+  setBounds(q, rangeBounds());
+  const tracks = $("tracks").checked;
+  const [g, s] = await Promise.all([
+    ask("/api/gnss?" + q, signal, HISTORY_TIMEOUT),
+    tracks ? ask("/api/sky?" + q, signal, HISTORY_TIMEOUT) : skyNow(signal),
+  ]);
+  rangeTracks = tracks ? (s.receivers[0]?.tracks ?? []) : [];
+  for (const c of charts) c.destroy();
+  charts = [];
+  $("gps").innerHTML = g.receivers.length
+    ? g.receivers.map(receiver).join("")
+    : `<p class="muted">no receiver: set CHRONYMOND_GPSD in /etc/default/chronymond to where gpsd listens</p>`;
+  views(s);
   if (!haveUplot) return;
   g.receivers.forEach((r, n) => {
     const gx = g.t.map((t) => t + g.width / 2);
@@ -253,6 +281,10 @@ async function load(signal) {
 }
 
 $("tracks").addEventListener("change", soon);
+// The views between the range's reads, while the tab is shown.
+setInterval(() => {
+  if (!document.hidden) skyNow().then(views).catch(() => {});
+}, LIVE_EVERY);
 rangeControl($("ranges"), soon);
 addEventListener("resize", soon);
 content({

@@ -47,8 +47,16 @@ const drawnAltitude = (km) => 0.15 * (km / EARTH_KM - 1);
 
 // How far the camera sits, in Earth radii above the ground.
 const VIEW_ALTITUDE = 2.4;
-// How fast the Earth turns under the camera, in OrbitControls' units.
-const TURN = 0.35;
+// How fast the Earth turns under the camera, in OrbitControls' units:
+// a turn in about 70 seconds.
+const TURN = 0.9;
+// How often the satellites are moved along their orbits, ms.
+const MOVE_EVERY = 1000;
+// The longest a satellite is carried past its last recorded place, s:
+// past it, the data has stopped coming, and it stays put.
+const MOST_AHEAD = 180;
+// The time between a satellite's place and its earlier one, s.
+const EARLIER = 600;
 
 const RAD = Math.PI / 180;
 // The most a satellite's orbit is believed to carry it in ten minutes,
@@ -179,6 +187,9 @@ export async function drawGlobe(host, receiver, where, colors, letters) {
     controls.autoRotate = !matchMedia("(prefers-reduced-motion: reduce)").matches;
     controls.autoRotateSpeed = TURN;
     controls.enablePan = false;
+    // Hold still while the reader drags it, and turn again after.
+    controls.addEventListener("start", () => (controls.autoRotate = false));
+    controls.addEventListener("end", () => (controls.autoRotate = !matchMedia("(prefers-reduced-motion: reduce)").matches));
     new ResizeObserver(() => {
       const [w, h] = size();
       globe.width(w).height(h);
@@ -186,15 +197,30 @@ export async function drawGlobe(host, receiver, where, colors, letters) {
     // Turn only while on screen.
     new IntersectionObserver(([e]) => (e.isIntersecting ? globe.resumeAnimation() : globe.pauseAnimation())).observe(host);
     globe.aimed = null;
+    globe.moving = [];
+    setInterval(() => move(globe), MOVE_EVERY);
     globes.set(host, globe);
   }
   fill(globe, receiver, where, colors, letters);
+}
+
+// Carry each satellite along its orbit from where it was last
+// recorded, at the rate it moved over the ten minutes before.
+function move(globe) {
+  if (!globe.moving.length || document.hidden) return;
+  for (const m of globe.moving) {
+    const ahead = Math.min(MOST_AHEAD, Math.max(0, Date.now() / 1000 - m.at));
+    const a = m.rate * ahead * RAD;
+    Object.assign(m.mark, latLngAlt(add(m.u.map((x) => x * Math.cos(a)), m.v, Math.sin(a)), m.km));
+  }
+  globe.htmlElementsData(globe.htmlElementsData());
 }
 
 function fill(globe, receiver, [lat, lon], colors, letters) {
   const f = frame(lat, lon);
   const dots = [{ lat, lng: lon, alt: 0.005, color: "#f87171", receiver: true, title: "the receiver, to the nearest degree" }];
   const paths = [];
+  const moving = [];
   // The orbits drawn, so satellites that share one draw it once.
   const rings = [];
   for (const s of receiver.satellites) {
@@ -203,12 +229,13 @@ function fill(globe, receiver, [lat, lon], colors, letters) {
     const color = colors[s.constellation] ?? "#8b929c";
     const now = place(f, s.azimuth, s.elevation, km);
     const name = `${letters[s.constellation] ?? "?"}${s.svid}`;
-    dots.push({
+    const mark = {
       ...latLngAlt(now, km),
       color,
       used: s.used,
       title: `${name}, ${s.constellation}: ${s.snr == null ? "no signal" : `${s.snr} dB-Hz`}, ${s.used ? "used" : "not used"}`,
-    });
+    };
+    dots.push(mark);
     // The orbit: the plane through the Earth's center, here, and where
     // it was; none for one that has barely moved, which is
     // geostationary or not seen long enough.
@@ -220,6 +247,7 @@ function fill(globe, receiver, [lat, lon], colors, letters) {
     // misread, and draws no orbit.
     if (swept < 0.5 || swept > MOST_SWEPT) continue;
     const n = unit(normal);
+    moving.push({ mark, km, at: receiver.at, rate: swept / EARLIER, u: unit(now), v: cross(n, unit(now)) });
     // Its last ten minutes, a trail fading out behind it.
     paths.push({ points: arc(unit(before), n, km, swept, 0.25), color: [`${color}00`, color], stroke: s.used ? 1.6 : 0.9 });
     if (rings.some((r) => r.km === km && Math.abs(dot(r.n, n)) > Math.cos(4 * RAD))) continue;
@@ -229,7 +257,9 @@ function fill(globe, receiver, [lat, lon], colors, letters) {
   if (receiver.satellites.some((s) => orbitKm(s) === GEO_KM)) {
     paths.push({ points: arc([1, 0, 0], [0, 0, 1], GEO_KM, 360), color: "rgba(160, 190, 220, 0.10)", stroke: null });
   }
+  globe.moving = moving;
   globe.htmlElementsData(dots).pathsData(paths);
+  move(globe);
   // Look down on the receiver, once; after, where the reader left it.
   const aim = `${lat},${lon}`;
   if (globe.aimed !== aim) {

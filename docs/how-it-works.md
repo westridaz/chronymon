@@ -125,7 +125,10 @@ The GPS page shows gpsd's receiver (`CHRONYMOND_GPSD`):
 - **3D orbital view**: the Earth at night, the receiver on it, and
   each satellite in view where it is in space, the satellites in use
   glowing, each with its last ten minutes as a trail and its orbit
-  drawn faint; the Earth turns slowly.  gpsd gives a satellite's azimuth
+  drawn faint; the Earth turns, and holds still while dragged.  The
+  orbits, the sky and the cards are read again every 30 seconds,
+  whatever the range's refresh, and between the minute's records each
+  satellite is carried along its orbit at the rate it last moved.  gpsd gives a satellite's azimuth
   and elevation, not its place; each constellation flies at a known
   height (GPS 26,560 km from the Earth's center, Galileo 29,600,
   GLONASS 25,510, BeiDou's medium orbits 27,906, SBAS, QZSS and
