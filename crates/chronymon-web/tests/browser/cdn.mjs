@@ -29,19 +29,26 @@ const CONTENT_TYPES = {
   geojson: "application/geo+json",
 };
 
+// Routed on the page's context, not the page: a globe's picture can
+// still be loading when a test ends and its page's routes go, and once
+// a context is routed, again is a no-op.
+const routed = new WeakSet();
+
 export async function routeCdn(page) {
-  await page.route(/^https?:\/\/(?!127\.0\.0\.1)/, async (route) => {
+  const context = page.context();
+  if (routed.has(context)) return;
+  routed.add(context);
+  await context.route(/^https?:\/\/(?!127\.0\.0\.1)/, async (route) => {
     const url = route.request().url();
     for (const [pattern, path] of CDN) {
       const match = pattern.exec(url);
       if (!match) continue;
       const contentType = CONTENT_TYPES[match[1].split(".").pop()] ?? "application/octet-stream";
-      return route.fulfill({
-        body: readFileSync(path(match[1])),
-        contentType,
-        headers: { "access-control-allow-origin": "*" },
-      });
+      // Answered after its page closed, which a test may have done.
+      return route
+        .fulfill({ body: readFileSync(path(match[1])), contentType, headers: { "access-control-allow-origin": "*" } })
+        .catch(() => {});
     }
-    return route.abort();
+    return route.abort().catch(() => {});
   });
 }

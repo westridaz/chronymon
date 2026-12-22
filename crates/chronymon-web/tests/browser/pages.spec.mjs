@@ -1062,9 +1062,8 @@ test("Temperature: a fit not made says why, and with none there is nothing to fi
   await expect(page.locator("#figures")).toContainText("Quadratic: not fitted, the temperatures fill only 3 of 5");
   await page.locator("#fit").click();
   await expect(page.locator("#fits pre.tempcomp")).toHaveCount(1);
-  // unrouteAll takes the CDN's route too, which the next load needs.
+  // The page's routes alone: the CDN's is the context's.
   await page.unrouteAll();
-  await routeCdn(page);
   await tempcompFit(page, (got) => {
     got.fitted.fits = [];
     got.fitted.unfitted = [{ degree: 1, why: "narrow", filled: 2, of: 5 }, { degree: 2, why: "singular" }];
@@ -1558,6 +1557,21 @@ test("Kiosk: with no database, says so", async ({ page }) => {
   await page.goto(MISSING + "/kiosk");
   await expect(page.locator("#kiosk-mode")).toHaveText("no data");
   await expect(page.locator("#kiosk-update")).toContainText("no database");
+});
+
+// In real time: a fake clock runs out the status poll's timeouts.
+test("OLD: the range's last read over a minute old says so, and a click reads again", async ({ page }) => {
+  test.setTimeout(120000);
+  await page.goto("/traffic?refresh=off");
+  await expect(page.locator("#range-tiles .stat").first()).toBeVisible();
+  const old = page.locator("#range-old");
+  await expect(old).toBeHidden();
+  await expect(old).toBeVisible({ timeout: 75000 });
+  await expect(old).toHaveAttribute("title", /read \d+ s ago; click to read again/);
+  const read = page.waitForRequest((r) => r.url().includes("/api/traffic"));
+  await old.click();
+  await read;
+  await expect(old).toBeHidden();
 });
 
 test("Traffic: clients by country, the database credited", async ({ page }) => {

@@ -605,6 +605,10 @@ function refresh() {
   readStarted();
   page
     .load(control.signal)
+    .then(() => {
+      readOk = Date.now();
+      oldPill();
+    })
     .catch((e) => {
       if (!(e instanceof Superseded)) page.clear(e.message, true);
     })
@@ -619,6 +623,28 @@ function refresh() {
       }
     });
 }
+
+// ------------------------------------------------------------ OLD pill
+//
+// Beside the range control while the charts' last good read is older
+// than OLD_AFTER, its age in its title, a click reading again: Auto on
+// a long range reads again only every few minutes, a read can fail, and
+// a tab left open on a stopped server shows what it last had.  Not for
+// a range now past, which is not read again by design.
+
+const OLD_AFTER = 60;
+// When the page last read its content without an error, ms; 0 before.
+let readOk = 0;
+
+function oldPill() {
+  const pill = $("range-old");
+  if (!pill) return;
+  const since = (Date.now() - readOk) / 1000;
+  const old = readOk > 0 && growing() && since > OLD_AFTER;
+  update(pill, "hidden", !old);
+  if (old) update(pill, "title", `read ${age(since)} ago; click to read again`);
+}
+setInterval(oldPill, 5000);
 
 // How long a read runs before the page says it is reading, in
 // milliseconds: most are done before anyone would wonder.
@@ -969,6 +995,7 @@ function drawRangeControl() {
     `<button id="range-now" title="the same length, up to now"${disabled(relative)}>now</button>` +
     `</span> <span class="range-group">` +
     `<button id="range-reload" class="glyph" title="read again now">⟳</button>` +
+    `<button id="range-old" class="pill old" hidden>OLD</button>` +
     `<select id="range-refresh" title="${esc(refreshTitle())}"${disabled(!growing())}>` +
     refreshOptions().map(([value, label]) =>
       `<option value="${value}"${value === refreshChoice ? " selected" : ""}>${label}</option>`).join("") +
@@ -989,6 +1016,8 @@ function drawRangeControl() {
   $("range-forward").onclick = () => step(1);
   $("range-now").onclick = liveAgain;
   $("range-reload").onclick = () => renew();
+  $("range-old").onclick = () => renew();
+  oldPill();
   $("range-refresh").onchange = () => {
     refreshChoice = $("range-refresh").value;
     rememberRefresh();

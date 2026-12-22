@@ -470,15 +470,27 @@ Journal, Distribution, Kiosk.
 - License MIT OR Apache-2.0; the copied smartclock files are
   relicensed by their author.
 
+## Fournine's roadmap
+
+Done, 2026-12-22:
+
+1. Settings files the administrator's, not conffiles (Decisions).
+2. A public view for visitors from the internet (docs/how-it-works.md,
+   "The public view").
+3. Clients by country, from an IP-to-country database.
+4. The GPS page's signal map: where the antenna is blocked.
+5. One satellite's history; `/gps?kiosk`.
+6. The OLD pill.
+
+Not wanted for now: a daily summary by email, and alerts (GPS fix
+lost, pool score under 10, stratum changed).
+
 ## Later
 
 - smartclock-sensord's ambient readings.
-- A Prometheus exporter.
 - Every packet from `measurements.log` on the Sources page.
-- An OLD pill beside the range control while the charts' last read is
-  older than a minute or so, its age in its title, a click reading
-  again: on a long range Auto rereads only every half hour.  For
-  smartclock's displays too.
+- The OLD pill (done, docs/how-it-works.md "OLD") for smartclock's
+  displays too.
 - A tempcomp filter for chronyd is
   [chrony-tempcomp](https://github.com/charlieh0tel/chrony-tempcomp)'s,
   a separate program: chronymon only observes.

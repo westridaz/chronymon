@@ -90,6 +90,14 @@ four requests a source, may be over the limit.
 The package's unit runs chronymond as `_chrony` either way, for
 chronyd's logs and PID file.
 
+## OLD
+
+Beside the range control, an OLD pill says the charts' last good read
+is more than a minute old, its age in its title; a click reads again.
+Auto on a long range reads again only every few minutes, a read can
+fail, and a tab left open on a server that stopped shows what it last
+had.  A range now past is not read again by design, and shows none.
+
 ## The public view
 
 A dashboard put on the internet should not list who uses the server.

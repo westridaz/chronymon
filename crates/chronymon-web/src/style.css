@@ -54,6 +54,8 @@ h2 { margin: 0 0 10px; font-size: 12px; font-weight: 600; color: var(--dim);
 .live { background: #14532d; color: var(--ok); }
 .stale { background: #422006; color: var(--warn); }
 .down { background: #450a0a; color: var(--bad); }
+button.old { border: none; background: #422006; color: var(--warn); cursor: pointer; margin-left: 6px; }
+button.old[hidden] { display: none; }
 
 /* Controls */
 .controls { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 10px; align-items: center; }
