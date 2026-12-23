@@ -308,6 +308,7 @@ async function tick() {
     const s = await getJson("/api/status");
     lastStatus = s;
     servedFrom(s);
+    if (s.watched) watchedNav();
     titled(s.host);
     if (s.error) {
       paintLost("no data", s.error);
@@ -328,6 +329,7 @@ function feedState(s) {
   if (!s.status) return ["down", "NO POLL YET"];
   if (s.status.age > staleAfter(s)) return ["stale", "STALE"];
   if (s.status.state === "up") return ["live", "LIVE"];
+  if (s.watched) return ["down", "UNREACHABLE"];
   if (s.status.state === "unsupported") return ["down", "UNSUPPORTED"];
   return ["down", "CHRONYD DOWN"];
 }
@@ -398,6 +400,7 @@ const TROUBLE_PILLS = { bad: "down", warn: "stale" };
 //   tone  "warn", or undefined
 //   wide  true for a value as long as a host name
 function readings(s) {
+  if (s.watched) return applianceReadings(s.appliance);
   const t = s.tracking;
   if (!t) return [];
   const v = t.values;
@@ -420,6 +423,40 @@ function readings(s) {
       ? { k: "last update", v: `${age(s.now - t.reference_time)} ago`, tone: "warn", hint: COASTING_HINT }
       : { k: "last update", v: t.reference_time === null ? "none" : `${age(s.now - t.reference_time)} ago` },
   ];
+}
+
+// A watched appliance's readings, as its own status page names them.
+function applianceReadings(a) {
+  if (!a || a.error) return [];
+  const ns = (v) => (v == null ? "--" : seconds(v));
+  return [
+    { k: "model", v: [a.model, a.version && `v${a.version}`].filter(Boolean).join(" ") || "--", wide: true },
+    { k: "NTP status", v: a.status ?? "--", tone: a.status && a.status !== "good" ? "warn" : undefined },
+    { k: "stratum", v: a.stratum == null ? "--" : String(a.stratum) },
+    { k: "clock jitter", v: ns(a.clock_jitter), hint: "ntpd's jitter: how much the clock's offsets from its reference scatter." },
+    { k: "system jitter", v: ns(a.system_jitter) },
+    { k: "PLL freq", v: a.pll_frequency == null ? "--" : ppm(a.pll_frequency, true) },
+    { k: "PPS-GPS", v: a.pps_gps_stddev == null ? "--" : seconds(a.pps_gps_stddev),
+      hint: "The standard deviation of the GNSS receiver's PPS against the oscillator." },
+    { k: "XO discipline", v: a.discipline == null ? "--" : `${a.discipline.toFixed(1)} %`,
+      hint: "Where the oscillator's control sits in its range." },
+    { k: "GNSS", v: a.gnss_mode ? `${a.gnss_mode}, ${a.sats_used ?? "--"}/${a.sats_seen ?? "--"}` : "--", wide: true },
+    { k: "requests", v: a.rx_rate == null ? "--" : `${a.rx_rate.toFixed(1)}/s` },
+    { k: "leap", v: a.leap ?? "--" },
+    { k: "up", v: a.uptime == null ? "--" : age(a.uptime) },
+  ];
+}
+
+// The pages a watched appliance fills: chronyd's sources, refclocks,
+// journal and the rest are not read.
+const WATCHED_PAGES = new Set(["/", "/gps", "/traffic", "/health"]);
+
+// Keep the nav to a watched appliance's pages.
+function watchedNav() {
+  for (const a of document.querySelectorAll("nav.nav a")) {
+    // By path: the range control carries the range in each link.
+    if (!WATCHED_PAGES.has(new URL(a.href, location.href).pathname)) a.hidden = true;
+  }
 }
 
 // One reading as a tile: its value over its name.

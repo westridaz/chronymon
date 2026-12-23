@@ -295,6 +295,14 @@ pub(crate) fn range(query: &str) -> Result<(Option<f64>, Option<f64>)> {
 }
 
 /// [`read`], for the other modules' answers.
+/// The appliance the database at `path` watches alone, if any: none
+/// for one that does not, or that cannot be read.
+pub(crate) fn watched(path: &Path) -> Option<String> {
+    read(path, |reader| Ok(reader.watched_appliance()?))
+        .ok()
+        .flatten()
+}
+
 pub(crate) fn read_database<T>(path: &Path, f: impl Fn(&Reader) -> Result<T>) -> Result<T> {
     read(path, f)
 }
@@ -509,6 +517,16 @@ pub(crate) fn status(path: &Path) -> Result<Value> {
         });
         let tracking = reader.latest_tracking()?;
         let sources = reader.sources()?;
+        // An appliance watched alone, in place of chronyd: its last read.
+        let watched = reader.watched_appliance()?;
+        let appliance = match &watched {
+            Some(name) => reader
+                .latest_appliances()?
+                .iter()
+                .find(|a| &a.name == name)
+                .map(crate::health::appliance_json),
+            None => None,
+        };
         // A refclock's address is its reference ID among the sources, but
         // tracking leaves it unspecified (chrony 4.6.1 `reference.c:959`).
         let reference_name = match &tracking {
@@ -540,7 +558,9 @@ pub(crate) fn status(path: &Path) -> Result<Value> {
         });
         Ok(json!({
             "now": now,
-            "host": host(),
+            "host": watched.clone().or_else(host),
+            "watched": watched,
+            "appliance": appliance,
             "status": status,
             "stale_after": stale_after(reader.poll_interval()?, reader.commit_interval()?),
             "tracking": tracking,

@@ -14,7 +14,7 @@ use chronymon_control::report::ReferenceId;
 /// Bumped when the tables change shape, or what a column holds.  The
 /// daemon refuses a database of a later version rather than write into
 /// what it does not understand.
-pub const VERSION: i64 = 15;
+pub const VERSION: i64 = 16;
 
 /// The first schema with chronyd's log files' tables.  A database of
 /// schema 1 gains them, empty, on open: no migration but `TABLES`.
@@ -270,6 +270,33 @@ pub const SKY: i64 = 13;
 /// The first schema with `appliance`.  An older database gains it,
 /// empty, on open: no migration but `TABLES`.
 pub const APPLIANCES: i64 = 15;
+
+/// The first schema with `appliance`'s timing, PTP, power and client
+/// columns: an appliance watched alone has its own dashboard.  Schema
+/// 15's gains them by [`APPLIANCE_TIMING_COLUMNS`].
+pub const APPLIANCE_TIMING: i64 = 16;
+
+/// Schema 15's `appliance`'s new columns: NULL in a row from before.
+pub(crate) const APPLIANCE_TIMING_COLUMNS: &str = "
+    ALTER TABLE appliance ADD COLUMN board_temperature REAL;
+    ALTER TABLE appliance ADD COLUMN oscillator_temperature REAL;
+    ALTER TABLE appliance ADD COLUMN discipline REAL;
+    ALTER TABLE appliance ADD COLUMN pps_gps_stddev REAL;
+    ALTER TABLE appliance ADD COLUMN pps_in_offset REAL;
+    ALTER TABLE appliance ADD COLUMN pps_out_offset REAL;
+    ALTER TABLE appliance ADD COLUMN pps_hold_offset REAL;
+    ALTER TABLE appliance ADD COLUMN pps_gps_frequency REAL;
+    ALTER TABLE appliance ADD COLUMN pps_out_frequency REAL;
+    ALTER TABLE appliance ADD COLUMN ptp_state TEXT;
+    ALTER TABLE appliance ADD COLUMN power_status TEXT;
+    ALTER TABLE appliance ADD COLUMN clients_v4 INTEGER;
+    ALTER TABLE appliance ADD COLUMN clients_v6 INTEGER;
+";
+
+/// The `meta` key of the appliance this database watches alone, its
+/// name, when chronymond watches one in place of chronyd: chronymon-web
+/// then serves that appliance's dashboard.
+pub const WATCHED_APPLIANCE: &str = "watched_appliance";
 
 /// The first schema with `client_country`.  An older database gains it,
 /// empty, on open: no migration but `TABLES`.
@@ -841,7 +868,29 @@ pub(crate) const TABLES: &str = r"
         power         REAL,
         cpu           REAL,
         memory_used   REAL,
-        memory_total  REAL
+        memory_total  REAL,
+        -- Degrees Celsius: the board's and the oscillator's, beside the
+        -- SoC's in temperature.
+        board_temperature      REAL,
+        oscillator_temperature REAL,
+        -- The oscillator's control, percent of its range.
+        discipline     REAL,
+        -- Seconds: the standard deviation of the GNSS receiver's PPS
+        -- against the oscillator, and the offsets of the PPS input, the
+        -- PPS output and holdover's from it.
+        pps_gps_stddev  REAL,
+        pps_in_offset   REAL,
+        pps_out_offset  REAL,
+        pps_hold_offset REAL,
+        -- Parts per billion: the PPS's frequency against the oscillator.
+        pps_gps_frequency REAL,
+        pps_out_frequency REAL,
+        -- PTP's port state, MASTER, SLAVE, ...; the power's status.
+        ptp_state    TEXT,
+        power_status TEXT,
+        -- Clients tracked by address family.
+        clients_v4 INTEGER,
+        clients_v6 INTEGER
     ) STRICT;
     CREATE INDEX IF NOT EXISTS appliance_at ON appliance(at);
 

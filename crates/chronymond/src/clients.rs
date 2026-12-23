@@ -97,6 +97,12 @@ impl Clients {
 }
 
 impl Count {
+    /// These counts, the clients placed by `countries` from `geoip`.
+    pub(crate) fn placed(mut self, countries: Vec<ClientCountry>, geoip: &GeoIp) -> Self {
+        self.countries = Some((countries, geoip.describe()));
+        self
+    }
+
     pub(crate) fn record(
         &self,
         batch: &Batch<'_>,
@@ -116,7 +122,11 @@ fn local(address: &Address) -> bool {
 }
 
 /// The internet's NTP clients by country, active within `window`.
-fn countries(clients: &[ClientAccess], window: u64, geoip: &GeoIp) -> Vec<ClientCountry> {
+pub(crate) fn countries(
+    clients: &[ClientAccess],
+    window: u64,
+    geoip: &GeoIp,
+) -> Vec<ClientCountry> {
     let internet = clients
         .iter()
         .filter(|c| c.ntp_hits > 0)
@@ -132,7 +142,7 @@ fn countries(clients: &[ClientAccess], window: u64, geoip: &GeoIp) -> Vec<Client
 
 /// The client log's NTP clients counted, and the busiest `TOP` on the
 /// LAN and from the internet each.
-fn count(clients: &[ClientAccess], window: u64) -> Count {
+pub(crate) fn count(clients: &[ClientAccess], window: u64) -> Count {
     let ntp: Vec<&ClientAccess> = clients.iter().filter(|c| c.ntp_hits > 0).collect();
     let is = |v4: bool| {
         ntp.iter()

@@ -59,6 +59,7 @@ use crate::schema::TEMPCOMP_SINCE;
 use crate::schema::TROUBLES;
 use crate::schema::Tempcomp;
 use crate::schema::Trouble;
+use crate::schema::WATCHED_APPLIANCE;
 use crate::text;
 
 /// Fewest buckets worth drawing, and the most a chart can show.
@@ -855,7 +856,28 @@ pub struct ApplianceRow {
     pub cpu: Option<f64>,
     pub memory_used: Option<f64>,
     pub memory_total: Option<f64>,
+    pub board_temperature: Option<f64>,
+    pub oscillator_temperature: Option<f64>,
+    pub discipline: Option<f64>,
+    pub pps_gps_stddev: Option<f64>,
+    pub pps_in_offset: Option<f64>,
+    pub pps_out_offset: Option<f64>,
+    pub pps_hold_offset: Option<f64>,
+    pub pps_gps_frequency: Option<f64>,
+    pub pps_out_frequency: Option<f64>,
+    pub ptp_state: Option<String>,
+    pub power_status: Option<String>,
+    pub clients_v4: Option<i64>,
+    pub clients_v6: Option<i64>,
 }
+
+/// `appliance`'s columns, in [`appliance_row`]'s order.
+const APPLIANCE_COLUMNS: &str = "at, name, error, model, version, uptime, status, stratum, leap,
+    clock_jitter, system_jitter, pll_frequency, rx_rate, tx_rate, clients, gnss_mode, sats_seen,
+    sats_used, snr_mean, temperature, power, cpu, memory_used, memory_total, board_temperature,
+    oscillator_temperature, discipline, pps_gps_stddev, pps_in_offset, pps_out_offset,
+    pps_hold_offset, pps_gps_frequency, pps_out_frequency, ptp_state, power_status, clients_v4,
+    clients_v6";
 
 fn appliance_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<ApplianceRow> {
     Ok(ApplianceRow {
@@ -883,6 +905,19 @@ fn appliance_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<ApplianceRow> {
         cpu: row.get(21)?,
         memory_used: row.get(22)?,
         memory_total: row.get(23)?,
+        board_temperature: row.get(24)?,
+        oscillator_temperature: row.get(25)?,
+        discipline: row.get(26)?,
+        pps_gps_stddev: row.get(27)?,
+        pps_in_offset: row.get(28)?,
+        pps_out_offset: row.get(29)?,
+        pps_hold_offset: row.get(30)?,
+        pps_gps_frequency: row.get(31)?,
+        pps_out_frequency: row.get(32)?,
+        ptp_state: row.get(33)?,
+        power_status: row.get(34)?,
+        clients_v4: row.get(35)?,
+        clients_v6: row.get(36)?,
     })
 }
 
@@ -2633,9 +2668,7 @@ impl Reader {
     pub fn appliances(&self, from: f64, to: f64) -> Result<Vec<ApplianceRow>> {
         self.rows_between(
             "appliance",
-            "at, name, error, model, version, uptime, status, stratum, leap, clock_jitter,
-             system_jitter, pll_frequency, rx_rate, tx_rate, clients, gnss_mode, sats_seen,
-             sats_used, snr_mean, temperature, power, cpu, memory_used, memory_total",
+            APPLIANCE_COLUMNS,
             (from, to),
             false,
             appliance_row,
@@ -2647,16 +2680,20 @@ impl Reader {
         if !self.has_table("appliance")? {
             return Ok(Vec::new());
         }
-        let mut statement = self.connection.prepare(
-            "SELECT at, name, error, model, version, uptime, status, stratum, leap, clock_jitter,
-                 system_jitter, pll_frequency, rx_rate, tx_rate, clients, gnss_mode, sats_seen,
-                 sats_used, snr_mean, temperature, power, cpu, memory_used, memory_total
+        let mut statement = self.connection.prepare(&format!(
+            "SELECT {APPLIANCE_COLUMNS}
              FROM appliance a WHERE at = (SELECT max(at) FROM appliance b WHERE b.name = a.name)
-             ORDER BY name",
-        )?;
+             ORDER BY name"
+        ))?;
         Ok(statement
             .query_map([], appliance_row)?
             .collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+
+    /// The appliance this database watches alone, in place of chronyd,
+    /// if any.
+    pub fn watched_appliance(&self) -> Result<Option<String>> {
+        self.meta(WATCHED_APPLIANCE)
     }
 
     /// The IP-to-country database clients were last placed by, as the

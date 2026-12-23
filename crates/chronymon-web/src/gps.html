@@ -243,6 +243,11 @@ async function signalPath(signal, gnss) {
   const asked = performance.now();
   const askedAt = Date.now();
   const status = await ask("/api/status", signal);
+  // A watched appliance's path is its own, not chronyd's: none drawn.
+  if (status.watched) {
+    $("path-panel").hidden = true;
+    return;
+  }
   browserTrip = performance.now() - asked;
   browserOffset = status.now == null ? null : askedAt + browserTrip / 2 - status.now * 1000;
   const [sources, traffic, health, clients, overlay] = await Promise.all([

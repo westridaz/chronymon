@@ -5,7 +5,7 @@
 import { expect, test } from "@playwright/test";
 
 import { routeCdn } from "./cdn.mjs";
-import { BACKUPS_HOST, GPSD_STOPPED_HOST, MISSING, NTP_HOST } from "./playwright.config.mjs";
+import { APPLIANCE_HOST, BACKUPS_HOST, GPSD_STOPPED_HOST, MISSING, NTP_HOST } from "./playwright.config.mjs";
 
 const PAGES = [
   { path: "/", name: "Live" },
@@ -1880,4 +1880,59 @@ test("Hosts: ntp: half an hour since the last update, the server only missing po
   // Half an hour when written, and more by the time a slow runner reads it.
   await expect(page.locator("#status .stat", { hasText: "last update" })).toContainText(/^3\d min ago/);
   await expect(page.locator("#status .stat.warn")).toHaveCount(0);
+});
+
+// ---------------------------------------------------------- appliance
+
+test("Appliance: its own Live page, its header, and only the pages it fills", async ({ page }) => {
+  await page.goto(`${APPLIANCE_HOST}/`);
+  await expect(page).toHaveTitle(/chronymon@ntp1/);
+  await expect(page.locator("#status")).toContainText("NTP390");
+  await expect(page.locator("#status")).toContainText("XO discipline");
+  const shown = page.locator("nav.nav a:not([hidden])");
+  await expect(shown).toHaveText(["Live", "GPS", "Traffic", "Health"]);
+  const cards = page.locator("#appliance-cards .server-card");
+  await expect(cards).toHaveCount(4);
+  await expect(cards.nth(1)).toContainText("PPS-GPS");
+  await expect(cards.nth(1)).toContainText("MASTER");
+  await expect(cards.nth(0)).toContainText("5,530 v6");
+  await expect(page.locator(".uplot")).toHaveCount(6);
+});
+
+test("Appliance: an unreachable spell is a gap in its history, not a line across it", async ({ request }) => {
+  const now = Math.floor(Date.now() / 1000);
+  const d = await (await request.get(`${APPLIANCE_HOST}/api/appliances?from=${now - 2 * 86400}&to=${now}`)).json();
+  const jitter = d.appliances[0].series.clock_jitter;
+  expect(jitter.some((v) => v === null)).toBe(true);
+  expect(jitter.filter((v) => v !== null).length).toBeGreaterThan(100);
+});
+
+test("Appliance: chronyd's pages leave its nav, wherever they are reached from", async ({ page }) => {
+  for (const path of ["/gps", "/traffic", "/health"]) {
+    await page.goto(`${APPLIANCE_HOST}${path}`);
+    await expect(page.locator("nav.nav a:not([hidden])")).toHaveText(["Live", "GPS", "Traffic", "Health"]);
+  }
+});
+
+test("Appliance: GPS from its sky, with no chrony signal path", async ({ page }) => {
+  await page.goto(`${APPLIANCE_HOST}/gps`);
+  await expect(page.locator(".sat-card").first()).toBeVisible();
+  await expect(page.locator("#path-panel")).toBeHidden();
+  await expect(page.locator("body")).toContainText("GLONASS");
+});
+
+test("Appliance: Traffic counts its packets and names its client list", async ({ page }) => {
+  await page.goto(`${APPLIANCE_HOST}/traffic`);
+  await expect(page.locator("#client-tiles")).toContainText("in ntp1's client list");
+  await expect(page.locator("#start-title")).toHaveText("Since ntp1's counts started");
+  await expect(page.locator("#range-tiles")).not.toContainText("chrony before 4.4");
+  await expect(page.locator("#served-chart .uplot")).toHaveCount(1);
+});
+
+test("Appliance: Health is the appliance's temperatures, CPU and memory", async ({ page }) => {
+  await page.goto(`${APPLIANCE_HOST}/health`);
+  await expect(page.locator("#tiles")).toContainText("oscillator temperature");
+  await expect(page.locator("#temperature-chart")).toContainText("SoC");
+  await expect(page.locator("#network-panel")).toBeHidden();
+  await expect(page.locator("#pool-panel")).toBeHidden();
 });

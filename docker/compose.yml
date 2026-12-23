@@ -1,0 +1,62 @@
+# A dashboard per CenterClick appliance, from the published image: copy
+# this file to the Docker host, set each appliance's address, then
+#
+#   docker compose up -d
+#
+# Each container reads its appliance's status every 30 s and its client
+# list every hour, keeps the history in its own volume, and serves the
+# dashboard on the port given: http://<docker host>:7123 for ntp1, and
+# so on.  Each URL is the appliance's web interface, by a name the
+# Docker host resolves or by its address.  The appliances' HTTP access
+# lists must let the Docker host in.
+
+x-chronymon: &chronymon
+  image: ghcr.io/westridaz/chronymon:1.8.0
+  restart: unless-stopped
+  environment: &environment
+    # Days of history kept; 0 keeps all.
+    CHRONYMOND_RETENTION_DAYS: "90"
+    # Seconds between reads of the client list, tens of megabytes on a
+    # busy appliance; 0 never reads it and counts clients from the
+    # status alone.
+    CHRONYMOND_WATCH_CLIENTS_INTERVAL: "3600"
+    # Clients by country: mount an IP-to-country database (DB-IP's
+    # dbip-country-lite .mmdb, or MaxMind's GeoLite2-Country) at /geoip
+    # and name it here.
+    # CHRONYMOND_GEOIP: /geoip/dbip-country-lite.mmdb
+
+services:
+  ntp1:
+    <<: *chronymon
+    environment:
+      <<: *environment
+      CHRONYMON_APPLIANCE: ntp1=http://ntp1
+    ports: ["7123:8323"]
+    volumes:
+      - ntp1:/var/lib/chronymon
+      # - ./geoip:/geoip:ro
+
+  ntp2:
+    <<: *chronymon
+    environment:
+      <<: *environment
+      CHRONYMON_APPLIANCE: ntp2=http://ntp2
+    ports: ["8123:8323"]
+    volumes:
+      - ntp2:/var/lib/chronymon
+      # - ./geoip:/geoip:ro
+
+  ntp3:
+    <<: *chronymon
+    environment:
+      <<: *environment
+      CHRONYMON_APPLIANCE: ntp3=http://ntp3
+    ports: ["9123:8323"]
+    volumes:
+      - ntp3:/var/lib/chronymon
+      # - ./geoip:/geoip:ro
+
+volumes:
+  ntp1:
+  ntp2:
+  ntp3:

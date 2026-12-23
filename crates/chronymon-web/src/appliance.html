@@ -1,0 +1,161 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>chronymon</title>
+
+<link rel="stylesheet"
+      href="https://cdn.jsdelivr.net/npm/uplot@1.6.32/dist/uPlot.min.css"
+      integrity="sha384-IfV0B7MIOYuO95kO9G5ySKPz/85zqFNOAs8iy4tkK5zd9izhJAB8b7lHrwYqqmYE"
+      crossorigin="anonymous">
+
+<link rel="stylesheet" href="/style.css">
+
+<div class="panel" id="status"><span class="muted">connecting...</span></div>
+
+<nav class="panel nav">
+  <a href="/" aria-current="page">Live</a>
+  <a href="/gps">GPS</a>
+  <a href="/traffic">Traffic</a>
+  <a href="/health">Health</a>
+</nav>
+
+<div class="panel">
+  <div class="controls">
+    <h2 id="appliance-title">Appliance</h2>
+    <span class="grow"></span>
+    <span id="ranges"></span>
+  </div>
+  <div class="server-cards" id="appliance-cards"><span class="muted">loading...</span></div>
+</div>
+
+<div class="panel"><div id="jitter-chart"></div></div>
+<div class="panel"><div id="pps-chart"></div></div>
+<div class="panel"><div id="pll-chart"></div></div>
+<div class="panel"><div id="discipline-chart"></div></div>
+<div class="panel"><div id="requests-chart"></div></div>
+<div class="panel"><div id="satellites-chart"></div></div>
+
+<footer id="colophon"></footer>
+
+<script src="https://cdn.jsdelivr.net/npm/uplot@1.6.32/dist/uPlot.iife.min.js"
+        integrity="sha384-Gx3t0zdBAuQOuvvmaLZj7HKEiSgWTAs+VdtNY7wt19QDPTDQjFIwAuXDj0zeN00c"
+        crossorigin="anonymous"></script>
+<script src="/common.js"></script>
+<script src="/charts.js"></script>
+<script>
+"use strict";
+
+readRange(86400);
+
+const CHART_HEIGHT = 220;
+// Series in a fixed order checked for color-blind readers, as the
+// Servers page's.
+const COLORS = [TRACE, MATE, "#e45aa0", "#22a356"];
+let charts = [];
+
+const ns = (v) => (v == null ? "--" : seconds(v));
+const signedNs = (v) => (v == null ? "--" : seconds(v, true));
+const perSecond = (v) => (v == null ? "--" : `${v.toFixed(1)}/s`);
+const whole = (v) => (v == null ? "--" : Math.round(v).toLocaleString());
+const celsius = (v) => (v == null ? "--" : `${v.toFixed(1)} °C`);
+const ppb = (v) => (v == null ? "--" : `${v.toFixed(2)} ppb`);
+const share = (v) => (v == null ? "--" : `${v.toFixed(1)} %`);
+const mib = (v) => (v == null ? "--" : `${Math.round(v)} MiB`);
+
+// A card: its title and rows [key, value, tone].
+function card(title, rows, color = TRACE) {
+  return `<div class="server-card" style="--c:${color}"><div class="server-head">` +
+    `<span class="server-name">${esc(title)}</span></div><dl>` +
+    rows.map(([k, v, tone]) => `<dt>${esc(k)}</dt><dd${tone ? ` class="${tone}"` : ""}>${esc(String(v ?? "--"))}</dd>`).join("") +
+    `</dl></div>`;
+}
+
+const good = (v) => (v == null || v === "good" ? undefined : "warn");
+
+function cards(a, now) {
+  if (!a) return `<span class="muted">No read yet: chronymond reads the appliance every 30 s.</span>`;
+  if (a.error) {
+    return card("Unreachable", [["error", a.error, "wrap"], ["last read", `${age(now - a.at)} ago`]], "var(--bad)");
+  }
+  const clients = a.clients_v4 != null || a.clients_v6 != null
+    ? `${whole(a.clients)} (${whole(a.clients_v4)} v4, ${whole(a.clients_v6)} v6)`
+    : whole(a.clients);
+  return [
+    card("NTP", [
+      ["status", a.status, good(a.status)], ["stratum", a.stratum], ["leap", a.leap],
+      ["PLL frequency", a.pll_frequency == null ? "--" : ppm(a.pll_frequency, true)],
+      ["clock jitter", ns(a.clock_jitter)], ["system jitter", ns(a.system_jitter)],
+      ["received", perSecond(a.rx_rate)], ["sent", perSecond(a.tx_rate)], ["clients", clients],
+    ], COLORS[0]),
+    card("Timing", [
+      ["XO discipline", share(a.discipline)],
+      ["PPS-GPS", `${ppb(a.pps_gps_frequency)}, σ ${ns(a.pps_gps_stddev)}`],
+      ["PPS-IN", signedNs(a.pps_in_offset)], ["PPS-OUT", `${ppb(a.pps_out_frequency)}, ${signedNs(a.pps_out_offset)}`],
+      ["PPS-HOLD", signedNs(a.pps_hold_offset)], ["PTP", a.ptp_state ?? "--"],
+    ], COLORS[1]),
+    card("GPS", [
+      ["mode", a.gnss_mode, a.gnss_mode && a.gnss_mode !== "3d-fix" ? "warn" : undefined],
+      ["satellites", `${a.sats_seen ?? "--"} seen, ${a.sats_used ?? "--"} used`],
+      ["signal", a.snr_mean == null ? "--" : `${a.snr_mean.toFixed(0)} dB-Hz`],
+    ], COLORS[2]),
+    card("System", [
+      ["model", a.model], ["software", a.version], ["power", a.power_status, good(a.power_status)],
+      ["SoC", celsius(a.temperature)], ["board", celsius(a.board_temperature)],
+      ["oscillator", celsius(a.oscillator_temperature)],
+      ["CPU", a.cpu == null ? "--" : share(a.cpu * 100)],
+      ["memory", a.memory_used == null ? "--" : `${mib(a.memory_used)} of ${mib(a.memory_total)}`],
+      ["up", a.uptime == null ? "--" : age(a.uptime)],
+    ], COLORS[3]),
+  ].join("");
+}
+
+async function load(signal) {
+  const q = new URLSearchParams();
+  setBounds(q, rangeBounds());
+  const [status, d] = await Promise.all([
+    ask("/api/status", signal),
+    ask("/api/appliances?" + q, signal, HISTORY_TIMEOUT),
+  ]);
+  const name = status.watched;
+  const a = d.appliances.find((x) => x.name === name);
+  $("appliance-title").textContent = name ?? "Appliance";
+  $("appliance-cards").innerHTML = cards(status.appliance, status.now);
+  for (const c of charts) c.destroy();
+  charts = [];
+  if (!haveUplot || !a) return;
+  const s = a.series;
+  const bounds = { from: d.from, to: d.to };
+  const line = (label, n, value) => ({ label, stroke: COLORS[n], width: 2, value });
+  const chart = (host, title, series, data, format, zero = true) =>
+    charts.push(rangeChart($(host), { title, series, data: [s.t, ...data], height: CHART_HEIGHT, bounds, format, zero }));
+  chart("jitter-chart", "Jitter", [
+    line("clock", 0, (u, v) => ns(v)), line("system", 1, (u, v) => ns(v)),
+  ], [s.clock_jitter, s.system_jitter], ns);
+  chart("pps-chart", "PPS against the oscillator", [
+    line("PPS-GPS σ", 0, (u, v) => ns(v)), line("PPS-IN", 1, (u, v) => signedNs(v)),
+    line("PPS-OUT", 2, (u, v) => signedNs(v)), line("PPS-HOLD", 3, (u, v) => signedNs(v)),
+  ], [s.pps_gps_stddev, s.pps_in_offset, s.pps_out_offset, s.pps_hold_offset], signedNs, false);
+  chart("pll-chart", "PLL frequency", [line("PLL", 0, (u, v) => (v == null ? "--" : ppm(v, true)))],
+    [s.pll_frequency], (v) => ppm(v, true), false);
+  chart("discipline-chart", "Oscillator discipline", [line("XO", 1, (u, v) => share(v))],
+    [s.discipline], share, false);
+  chart("requests-chart", "NTP packets per second", [
+    line("received", 0, (u, v) => perSecond(v)), line("sent", 1, (u, v) => perSecond(v)),
+  ], [s.rx_rate, s.tx_rate], perSecond);
+  chart("satellites-chart", "Satellites", [
+    line("used", 0, (u, v) => whole(v)), line("seen", 1, (u, v) => whole(v)),
+  ], [s.sats_used, s.sats_seen], whole);
+}
+
+rangeControl($("ranges"), soon);
+addEventListener("resize", soon);
+content({
+  floor: 30,
+  clear(why) {
+    for (const c of charts) c.destroy();
+    charts = [];
+    showHtml($("appliance-cards"), `<span class="muted">${esc(why)}</span>`);
+  },
+  load,
+});
+</script>

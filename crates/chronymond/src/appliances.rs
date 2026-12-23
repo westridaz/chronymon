@@ -17,19 +17,21 @@ use serde_json::Value;
 /// How often each appliance is read.
 const EVERY: Duration = Duration::from_secs(60);
 /// How long a read may take.
-const TIMEOUT: Duration = Duration::from_secs(10);
+pub(crate) const TIMEOUT: Duration = Duration::from_secs(10);
 /// The path of the status JSON.
-const STATUS_PATH: &str = "/json";
+pub(crate) const STATUS_PATH: &str = "/json";
 /// Seconds a minute: `CenterClick` gives packet rates a minute.
 const MINUTE: f64 = 60.0;
 /// Milliseconds a second: and jitter in milliseconds.
 const MILLI: f64 = 1e-3;
+/// Seconds a nanosecond: the PPS's offsets and deviations.
+const NANO: f64 = 1e-9;
 
 /// An appliance to read: the name it is shown by, and where.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Appliance {
-    name: String,
-    url: String,
+    pub(crate) name: String,
+    pub(crate) url: String,
 }
 
 impl FromStr for Appliance {
@@ -152,7 +154,12 @@ fn get(agent: &ureq::Agent, url: &str) -> Result<String, String> {
 /// is optional: a model or a release without one leaves it NULL.
 fn parse(name: &str, body: &str) -> Result<ApplianceStatus, String> {
     let json: Value = serde_json::from_str(body).map_err(|e| format!("not JSON: {e}"))?;
-    let at = |path: &[&str]| path.iter().try_fold(&json, |v, key| v.get(key));
+    status_of(name, &json)
+}
+
+/// A `CenterClick` appliance's `/json`, parsed, as `name`'s status.
+pub(crate) fn status_of(name: &str, json: &Value) -> Result<ApplianceStatus, String> {
+    let at = |path: &[&str]| path.iter().try_fold(json, |v, key| v.get(key));
     let text = |path: &[&str]| at(path).and_then(Value::as_str).map(str::to_owned);
     let number = |path: &[&str]| at(path).and_then(Value::as_f64).filter(|v| v.is_finite());
     let whole = |path: &[&str]| at(path).and_then(Value::as_i64);
@@ -196,6 +203,19 @@ fn parse(name: &str, body: &str) -> Result<ApplianceStatus, String> {
         cpu: number(&["cpu", "used"]).map(|v| v / 100.0),
         memory_used: number(&["mem", "used"]),
         memory_total: number(&["mem", "total"]),
+        board_temperature: number(&["temp", "board"]).map(celsius),
+        oscillator_temperature: number(&["temp", "ocxo_mcu"]).map(celsius),
+        discipline: number(&["rtp", "discipline"]),
+        pps_gps_stddev: number(&["rtp", "in_pps", "gps", "stddev"]).map(|v| v * NANO),
+        pps_in_offset: number(&["rtp", "in_pps", "in", "offs"]).map(|v| v * NANO),
+        pps_out_offset: number(&["rtp", "in_pps", "out", "offs"]).map(|v| v * NANO),
+        pps_hold_offset: number(&["rtp", "in_pps", "hold", "offs"]).map(|v| v * NANO),
+        pps_gps_frequency: number(&["rtp", "in_pps", "gps", "freq"]),
+        pps_out_frequency: number(&["rtp", "in_pps", "out", "freq"]),
+        ptp_state: text(&["ptp4", "portstate"]).or_else(|| text(&["ptp6", "portstate"])),
+        power_status: text(&["power", "status"]),
+        clients_v4: whole(&["ntp", "client", "v4_count"]),
+        clients_v6: whole(&["ntp", "client", "v6_count"]),
     })
 }
 
@@ -228,6 +248,34 @@ mod tests {
         assert!(near(status.rx_rate, 2074.64 / 60.0));
         assert!(near(status.temperature, (106.45 - 32.0) * 5.0 / 9.0));
         assert!(near(status.cpu, 0.0451));
+    }
+
+    #[test]
+    fn reads_an_appliances_timing_ptp_and_power() {
+        let body = r#"{"SKU":"NTP390","UNIT_TEMP":"c","temp":{"soc":61.79,"board":50.63,"ocxo_mcu":56},
+            "power":{"dc":"disconnected","poe":"good","status":"good"},
+            "rtp":{"discipline":52.26,"in_pps":{"gps":{"count":600,"freq":1.33,"offs":0,"stddev":4.26},
+                "hold":{"freq":1.31,"offs":3.53,"stddev":8.53},"in":{"freq":1.35,"offs":14.11},
+                "out":{"freq":1.31,"offs":1.31,"stddev":4.33}}},
+            "ptp4":{"portstate":"MASTER"},
+            "ntp":{"stratum":1,"client":{"count":250000,"count2":255530,"v4_count":250000,"v6_count":5530}}}"#;
+        let status = parse("ntp1", body).expect("parsed");
+        let near = |a: Option<f64>, b: f64| (a.expect("a value") - b).abs() < 1e-12;
+        assert!(near(status.temperature, 61.79));
+        assert!(near(status.board_temperature, 50.63));
+        assert!(near(status.oscillator_temperature, 56.0));
+        assert!(near(status.discipline, 52.26));
+        assert!(near(status.pps_gps_stddev, 4.26e-9));
+        assert!(near(status.pps_in_offset, 14.11e-9));
+        assert!(near(status.pps_hold_offset, 3.53e-9));
+        assert!(near(status.pps_gps_frequency, 1.33));
+        assert_eq!(status.power, None);
+        assert_eq!(status.power_status.as_deref(), Some("good"));
+        assert_eq!(status.ptp_state.as_deref(), Some("MASTER"));
+        assert_eq!(
+            (status.clients_v4, status.clients_v6),
+            (Some(250_000), Some(5530))
+        );
     }
 
     #[test]

@@ -14,6 +14,8 @@ export const MISSING = process.env.CHRONYMON_WEB_MISSING ?? "http://127.0.0.1:99
 export const NTP_HOST = process.env.CHRONYMON_WEB_NTP ?? "http://127.0.0.1:9985";
 export const GPSD_STOPPED_HOST = process.env.CHRONYMON_WEB_GPSD_STOPPED ?? "http://127.0.0.1:9986";
 export const BACKUPS_HOST = process.env.CHRONYMON_WEB_BACKUPS ?? "http://127.0.0.1:9987";
+// No chronyd: a CenterClick appliance watched alone.
+export const APPLIANCE_HOST = process.env.CHRONYMON_WEB_APPLIANCE ?? "http://127.0.0.1:9988";
 
 const WORKERS = 6;
 

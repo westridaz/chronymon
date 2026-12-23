@@ -43,6 +43,23 @@ To build the package yourself, with
     cargo build --release --workspace
     cargo deb --no-build -p chronymond   # target/debian/chronymon_*.deb
 
+### CenterClick appliances, in Docker
+
+An NTP appliance chronymond cannot run on, such as CenterClick's NTP250,
+NTP370 or NTP390, gets a dashboard of its own: chronymon's Live, GPS,
+Traffic and Health pages, from what the appliance's web interface
+serves (`/json` every 30 s, `/clientsjson` every hour).  One container
+an appliance, from the published image
+`ghcr.io/westridaz/chronymon`, amd64 and arm64.  Copy
+[`docker/compose.yml`](docker/compose.yml) to the Docker host, set each
+appliance's address, then:
+
+    docker compose up -d
+
+It serves ntp1's dashboard on port 7123, ntp2's on 8123 and ntp3's on
+9123, each keeping its history in a volume of its own
+([watching an appliance](docs/how-it-works.md#watching-an-appliance)).
+
 ## Setting up
 
 1. Have chronyd write the logs chronymon reads: refclock and

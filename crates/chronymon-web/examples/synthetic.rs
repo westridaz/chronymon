@@ -26,7 +26,9 @@
 //! 4 polls of 512 s, half an hour since an update, which is not
 //! coasting; `gpsd-stopped`, gpsd down and the PPS locked to its NMEA
 //! without samples, chronyd keeping it selected, coasting; `backups`,
-//! just started, an NTP server selected before the PPS.
+//! just started, an NTP server selected before the PPS; `appliance`,
+//! no chronyd at all but a `CenterClick` NTP390 watched alone, as
+//! `CHRONYMOND_WATCH` has chronymond do, unreachable for a while.
 
 use std::env;
 use std::error::Error;
@@ -80,6 +82,7 @@ enum Host {
     Ntp,
     GpsdStopped,
     Backups,
+    Appliance,
 }
 
 impl Host {
@@ -89,6 +92,7 @@ impl Host {
             "ntp" => Some(Self::Ntp),
             "gpsd-stopped" => Some(Self::GpsdStopped),
             "backups" => Some(Self::Backups),
+            "appliance" => Some(Self::Appliance),
             _ => None,
         }
     }
@@ -449,9 +453,203 @@ fn logged(second: i64, frequency: f64, noise: &mut Noise) -> Line {
     })
 }
 
+/// The appliance the `appliance` host watches, and how often it is read.
+const WATCHED: &str = "ntp1";
+const WATCHED_EVERY: i64 = 60;
+/// Where in its readings the watched appliance stops answering, and for
+/// how long, seconds.
+const WATCHED_LOST_AT: f64 = 0.7;
+const WATCHED_LOST_FOR: i64 = 1200;
+
+/// The `appliance` host: a `CenterClick` NTP390 watched alone for
+/// `hours`, as chronymond's watch mode records it.
+fn watched_appliance(
+    log: &mut Log,
+    path: &std::path::Path,
+    hours: i64,
+) -> Result<(), Box<dyn Error>> {
+    let end = Timestamp::now().as_second();
+    let span = hours * 3600;
+    let start = end - span;
+    let lost = start + (span as f64 * WATCHED_LOST_AT) as i64;
+    let mut noise = Noise(0x9e37_79b9_7f4a_7c15);
+    let mut served = ServerStats {
+        timestamps: Some(ServerTimestamps::default()),
+        ..ServerStats::default()
+    };
+    let started = Timestamp::new(start, 0)?;
+    log.write(|batch| {
+        batch.watched_appliance(WATCHED)?;
+        batch.poll_interval(started, WATCHED_EVERY as f64)?;
+        batch.receiver_place(WATCHED, RECEIVER_PLACE.0, RECEIVER_PLACE.1)
+    })?;
+    let mut second = start;
+    while second <= end {
+        let when = Timestamp::new(second, 0)?;
+        let phase = (second as f64 % DAY) / DAY * TAU;
+        let wobble = phase.sin();
+        log.write(|batch| {
+            if (lost..lost + WATCHED_LOST_FOR).contains(&second) {
+                let why = "http://ntp1/json: io: Connection timed out";
+                batch.status(when, ChronydState::Down, Some(why), None)?;
+                return batch.appliance(
+                    when,
+                    &ApplianceStatus {
+                        name: WATCHED.to_owned(),
+                        error: Some(why.to_owned()),
+                        ..ApplianceStatus::default()
+                    },
+                );
+            }
+            let rate = 580.0 + 250.0 * (phase - 1.2).sin() + noise.normal(15.0);
+            let satellites: Vec<GnssSatellite> = ["GPS", "Galileo", "BeiDou", "GLONASS"]
+                .iter()
+                .enumerate()
+                .flat_map(|(c, &name)| (0..9i64).map(move |n| (c, name, n)))
+                .filter_map(|(c, name, n)| {
+                    let orbit = second as f64 / 43_082.0 * TAU + n as f64 * 0.7 + c as f64 * 1.9;
+                    let elevation = 85.0 * orbit.sin();
+                    (elevation > 0.0).then(|| GnssSatellite {
+                        constellation: name.to_owned(),
+                        svid: n + 1 + c as i64 * 3,
+                        azimuth: Some(((orbit * 57.3 + n as f64 * 40.0) % 360.0).round()),
+                        elevation: Some(elevation.round()),
+                        snr: (elevation > 8.0).then(|| (20.0 + elevation * 0.25).round()),
+                        used: elevation > 15.0,
+                    })
+                })
+                .collect();
+            let used = satellites.iter().filter(|s| s.used).count() as i64;
+            let snrs: Vec<f64> = satellites.iter().filter_map(|s| s.snr).collect();
+            let snr_mean = snrs.iter().sum::<f64>() / snrs.len().max(1) as f64;
+            batch.status(when, ChronydState::Up, None, None)?;
+            batch.appliance(
+                when,
+                &ApplianceStatus {
+                    name: WATCHED.to_owned(),
+                    model: Some("NTP390".to_owned()),
+                    version: Some("2.29.1".to_owned()),
+                    uptime: Some(second - start + 1_000_000),
+                    status: Some("good".to_owned()),
+                    stratum: Some(1),
+                    leap: Some("none".to_owned()),
+                    clock_jitter: Some((0.6e-6 + 0.2e-6 * wobble + noise.normal(0.05e-6)).abs()),
+                    system_jitter: Some((0.9e-6 + 0.2e-6 * wobble + noise.normal(0.05e-6)).abs()),
+                    pll_frequency: Some(0.001 + noise.normal(0.0005)),
+                    rx_rate: Some(rate),
+                    tx_rate: Some(rate * 0.98),
+                    clients: Some(255_530),
+                    gnss_mode: Some("3d-fix".to_owned()),
+                    sats_seen: Some(satellites.len() as i64),
+                    sats_used: Some(used),
+                    snr_mean: Some(snr_mean),
+                    temperature: Some(61.0 + 2.0 * wobble),
+                    power: None,
+                    cpu: Some(0.25 + 0.05 * wobble),
+                    memory_used: Some(173.0),
+                    memory_total: Some(256.0),
+                    board_temperature: Some(50.0 + 1.5 * wobble),
+                    oscillator_temperature: Some(56.0 + 0.5 * wobble),
+                    discipline: Some(52.26 + 0.3 * wobble),
+                    pps_gps_stddev: Some((4.3 + noise.normal(0.4)).abs() * 1e-9),
+                    pps_in_offset: Some((14.0 + 3.0 * wobble + noise.normal(1.0)) * 1e-9),
+                    pps_out_offset: Some((1.3 + noise.normal(0.8)) * 1e-9),
+                    pps_hold_offset: Some((3.5 + 2.0 * wobble + noise.normal(0.8)) * 1e-9),
+                    pps_gps_frequency: Some(1.33 + noise.normal(0.02)),
+                    pps_out_frequency: Some(1.31 + noise.normal(0.02)),
+                    ptp_state: Some("MASTER".to_owned()),
+                    power_status: Some("good".to_owned()),
+                    clients_v4: Some(250_000),
+                    clients_v6: Some(5_530),
+                    ..ApplianceStatus::default()
+                },
+            )?;
+            let received = (rate * WATCHED_EVERY as f64) as u64;
+            served.ntp_received += received;
+            if let Some(t) = served.timestamps.as_mut() {
+                t.daemon_transmit += received * 98 / 100;
+            }
+            batch.server_stats(when, &served)?;
+            batch.gnss(
+                when,
+                WATCHED,
+                &Gnss {
+                    mode: 3,
+                    status: None,
+                    satellites_used: Some(used),
+                    satellites_seen: Some(satellites.len() as i64),
+                    gdop: None,
+                    pdop: None,
+                    hdop: None,
+                    vdop: None,
+                    tdop: None,
+                },
+            )?;
+            batch.gnss_satellites(when, WATCHED, &satellites)?;
+            let by: Vec<GnssConstellation> = ["GPS", "Galileo", "BeiDou", "GLONASS"]
+                .iter()
+                .map(|&name| {
+                    let of: Vec<&GnssSatellite> = satellites
+                        .iter()
+                        .filter(|s| s.constellation == name)
+                        .collect();
+                    let mean = |used_only: bool| {
+                        let snrs: Vec<f64> = of
+                            .iter()
+                            .filter(|s| !used_only || s.used)
+                            .filter_map(|s| s.snr)
+                            .collect();
+                        (!snrs.is_empty()).then(|| snrs.iter().sum::<f64>() / snrs.len() as f64)
+                    };
+                    GnssConstellation {
+                        name: name.to_owned(),
+                        seen: of.len() as u64,
+                        used: of.iter().filter(|s| s.used).count() as u64,
+                        snr_mean: mean(false),
+                        snr_used_mean: mean(true),
+                    }
+                })
+                .collect();
+            batch.gnss_constellations(when, WATCHED, &by)?;
+            if (second - start) % CLIENTS_EVERY == 0 {
+                let top: Vec<TopClient> = (0..12u64)
+                    .map(|n| TopClient {
+                        address: format!("198.51.100.{}", 10 + n * 7),
+                        ntp_hits: 90_000 / (n + 1),
+                        ntp_drops: 0,
+                        interval: None,
+                        last_ago: Some(n * 4),
+                        local: false,
+                    })
+                    .collect();
+                batch.clients(
+                    when,
+                    &ClientCounts {
+                        clients: 255_530,
+                        ipv4: 250_000,
+                        ipv6: 5_530,
+                        active: (180_000.0 + 40_000.0 * wobble) as u64,
+                        window: 3600,
+                        local: 3,
+                        local_active: 3,
+                    },
+                    &top,
+                )?;
+            }
+            Ok(())
+        })?;
+        second += WATCHED_EVERY;
+    }
+    println!(
+        "wrote {hours} h of an appliance watched alone to {}",
+        path.display()
+    );
+    Ok(())
+}
+
 fn main() -> Result<(), Box<dyn Error>> {
     let mut args = env::args_os().skip(1);
-    let usage = "usage: synthetic DATABASE [HOURS [pps|ntp|gpsd-stopped|backups]]";
+    let usage = "usage: synthetic DATABASE [HOURS [pps|ntp|gpsd-stopped|backups|appliance]]";
     let path = PathBuf::from(args.next().ok_or(usage)?);
     let hours = args
         .next()
@@ -464,6 +662,9 @@ fn main() -> Result<(), Box<dyn Error>> {
         .transpose()?
         .unwrap_or(Host::Pps);
     let mut log = Log::open(&path)?;
+    if host == Host::Appliance {
+        return watched_appliance(&mut log, &path, hours);
+    }
     let end = Timestamp::now().as_second();
     let span = hours * 3600;
     let start = end - span;
@@ -1236,7 +1437,8 @@ fn end_as(
         last_update_interval: Seconds::new(interval as f64),
     };
     match host {
-        Host::Pps => Ok(()),
+        // Its own readings, by `watched_appliance`: never here.
+        Host::Pps | Host::Appliance => Ok(()),
         Host::Ntp => {
             let selected = index("time-a.long-hostname.example.org");
             for n in [pps, nmea] {

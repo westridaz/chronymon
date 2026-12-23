@@ -434,6 +434,19 @@ Journal, Distribution, Kiosk.
   administrator's settings (on 2026-12-22, gpsd, PPS, the pool and
   retention, unnoticed for twenty minutes).
 - One host per daemon and view.  More than one is a schema change.
+  An appliance chronymond cannot run on is watched alone, one daemon
+  and view a database, in place of chronyd (`CHRONYMOND_WATCH`,
+  schema 16): its status fills the tables chronyd's server does
+  (`gnss`, `server_stats`, `client_*`), so the GPS, Traffic and Health
+  pages show it unchanged, and only its own Live page is new.  Its
+  requests are counted from its packet rate, a minute's average, and
+  not across a gap of more than 4 reads.  Run in Docker, a container an
+  appliance (`docker/compose.yml`): the image is built and pushed by
+  `docker.yml` for a tag, with the runner's `docker buildx` alone, its
+  arm64 build cross-compiled, not emulated.  The Pi's own chronyd stays
+  on the Debian package: chronyd answers `serverstats`, `clients` and
+  `ntpdata` only on its local socket, and the host's health and PPS
+  are local too.
 - Raw rows forever, every `selection` row included.  No alerting.
 - Separate daemon and web binaries; web served directly on
   127.0.0.1:8323, read-only, no authentication.
@@ -481,6 +494,12 @@ Done, 2026-12-22:
 4. The GPS page's signal map: where the antenna is blocked.
 5. One satellite's history; `/gps?kiosk`.
 6. The OLD pill.
+
+Done, 2026-12-23:
+
+7. The Servers page: this server beside the CenterClick appliances
+   chronymond reads (1.7.0).
+8. A dashboard for each appliance, watched alone in Docker (1.8.0).
 
 Not wanted for now: a daily summary by email, and alerts (GPS fix
 lost, pool score under 10, stratum changed).

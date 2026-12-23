@@ -1,0 +1,44 @@
+name: docker
+
+# The image docker/compose.yml runs, for amd64 and arm64, pushed to
+# GitHub's container registry for a tag (vX.Y.Z as X.Y.Z, and latest
+# unless a pre-release), and built without pushing on every push to main
+# and every pull request, so a change that breaks it shows before a tag.
+# docker buildx and login as the runner has them: no actions beyond
+# checkout.
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  image:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Build, and push for a tag
+        env:
+          REF: ${{ github.ref }}
+          REF_NAME: ${{ github.ref_name }}
+          REPOSITORY: ${{ github.repository }}
+          ACTOR: ${{ github.actor }}
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          image="ghcr.io/${REPOSITORY,,}"
+          docker buildx create --use --name chronymon
+          args=(--platform linux/amd64,linux/arm64 -f docker/Dockerfile .)
+          if [[ "${REF}" == refs/tags/v* ]]; then
+            echo "${TOKEN}" | docker login ghcr.io -u "${ACTOR}" --password-stdin
+            version="${REF_NAME#v}"
+            args+=(--push -t "${image}:${version}")
+            if [[ "${version}" != *-* ]]; then
+              args+=(-t "${image}:latest")
+            fi
+          fi
+          docker buildx build "${args[@]}"

@@ -27,6 +27,8 @@ use rusqlite::types::Value;
 use crate::chrony_log::Line;
 use crate::error::Error;
 use crate::error::Result;
+use crate::schema::APPLIANCE_TIMING_COLUMNS;
+use crate::schema::APPLIANCES;
 use crate::schema::CHRONY_CONFIG_ERROR;
 use crate::schema::CLIENTS_LOCAL;
 use crate::schema::COMMIT_INTERVAL;
@@ -56,6 +58,7 @@ use crate::schema::TROUBLES;
 use crate::schema::Tempcomp;
 use crate::schema::Trouble;
 use crate::schema::VERSION;
+use crate::schema::WATCHED_APPLIANCE;
 use crate::schema::WHOLE_LINES;
 use crate::schema::tempcomp_since_first;
 use crate::text;
@@ -200,6 +203,24 @@ pub struct ApplianceStatus {
     /// MiB.
     pub memory_used: Option<f64>,
     pub memory_total: Option<f64>,
+    /// Degrees Celsius.
+    pub board_temperature: Option<f64>,
+    pub oscillator_temperature: Option<f64>,
+    /// Percent of the oscillator's control range.
+    pub discipline: Option<f64>,
+    /// Seconds: the GNSS PPS's standard deviation, and the offsets of
+    /// the PPS input, output and holdover from it.
+    pub pps_gps_stddev: Option<f64>,
+    pub pps_in_offset: Option<f64>,
+    pub pps_out_offset: Option<f64>,
+    pub pps_hold_offset: Option<f64>,
+    /// Parts per billion.
+    pub pps_gps_frequency: Option<f64>,
+    pub pps_out_frequency: Option<f64>,
+    pub ptp_state: Option<String>,
+    pub power_status: Option<String>,
+    pub clients_v4: Option<i64>,
+    pub clients_v6: Option<i64>,
 }
 
 /// chronyd's clients from one country, as `client_country` holds them.
@@ -425,6 +446,10 @@ impl Log {
         // Schema 12's client tables, made without `local`.
         if found == Some(HEALTH) {
             transaction.execute_batch(CLIENTS_LOCAL)?;
+        }
+        // Schema 15's `appliance`, made without its timing columns.
+        if found == Some(APPLIANCES) {
+            transaction.execute_batch(APPLIANCE_TIMING_COLUMNS)?;
         }
         transaction.execute(
             "INSERT INTO meta (key, value) VALUES ('schema_version', ?1)
@@ -700,13 +725,23 @@ impl Batch<'_> {
     /// Record chronyd's client log as counted at `at`, and its busiest
     /// clients in place of those recorded before.
     /// Record a read of an appliance's status at `at`.
+    /// Record that this database watches the appliance `name` alone, in
+    /// place of chronyd.
+    pub fn watched_appliance(&self, name: &str) -> Result<()> {
+        self.set_meta(WATCHED_APPLIANCE, name)
+    }
+
     pub fn appliance(&self, at: Timestamp, a: &ApplianceStatus) -> Result<()> {
         self.connection.execute(
             "INSERT INTO appliance (at, name, error, model, version, uptime, status, stratum, leap,
                  clock_jitter, system_jitter, pll_frequency, rx_rate, tx_rate, clients, gnss_mode,
-                 sats_seen, sats_used, snr_mean, temperature, power, cpu, memory_used, memory_total)
+                 sats_seen, sats_used, snr_mean, temperature, power, cpu, memory_used, memory_total,
+                 board_temperature, oscillator_temperature, discipline, pps_gps_stddev,
+                 pps_in_offset, pps_out_offset, pps_hold_offset, pps_gps_frequency,
+                 pps_out_frequency, ptp_state, power_status, clients_v4, clients_v6)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17,
-                 ?18, ?19, ?20, ?21, ?22, ?23, ?24)",
+                 ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29, ?30, ?31, ?32, ?33,
+                 ?34, ?35, ?36, ?37)",
             params![
                 to_stored(at)?,
                 a.name,
@@ -731,7 +766,20 @@ impl Batch<'_> {
                 a.power,
                 a.cpu,
                 a.memory_used,
-                a.memory_total
+                a.memory_total,
+                a.board_temperature,
+                a.oscillator_temperature,
+                a.discipline,
+                a.pps_gps_stddev,
+                a.pps_in_offset,
+                a.pps_out_offset,
+                a.pps_hold_offset,
+                a.pps_gps_frequency,
+                a.pps_out_frequency,
+                a.ptp_state,
+                a.power_status,
+                a.clients_v4,
+                a.clients_v6
             ],
         )?;
         Ok(())
@@ -1373,7 +1421,7 @@ mod tests {
     use chronymon_control::report::SourceState;
 
     use super::*;
-    use crate::schema::APPLIANCES;
+    use crate::schema::APPLIANCE_TIMING;
     use crate::schema::COUNTRIES;
     use crate::schema::GNSS;
     use crate::schema::HEALTH;
@@ -1742,6 +1790,81 @@ mod tests {
         };
         // The journal is kept.
         assert_eq!((count("host_health"), count("event")), (2, 1));
+        let _ = std::fs::remove_dir_all(&directory);
+    }
+
+    #[test]
+    fn adds_timing_columns_to_schema_15s_appliance() {
+        let directory =
+            std::env::temp_dir().join(format!("chronymon-log-v15-{}", std::process::id()));
+        std::fs::create_dir_all(&directory).expect("a directory");
+        let path = directory.join("test.sqlite");
+        let _ = std::fs::remove_file(&path);
+        {
+            let mut log = Log::open(&path).expect("created");
+            log.write(|batch| {
+                batch.appliance(
+                    Timestamp::from_second(1_800_000_000).expect("a time"),
+                    &ApplianceStatus {
+                        name: "ntp1".to_owned(),
+                        stratum: Some(1),
+                        ..ApplianceStatus::default()
+                    },
+                )
+            })
+            .expect("written");
+            let columns: String = APPLIANCE_TIMING_COLUMNS
+                .lines()
+                .filter_map(|line| {
+                    line.trim()
+                        .strip_prefix("ALTER TABLE appliance ADD COLUMN ")
+                })
+                .map(|rest| {
+                    let column = rest.split_whitespace().next().expect("a column");
+                    format!("ALTER TABLE appliance DROP COLUMN {column};")
+                })
+                .collect();
+            log.connection
+                .execute_batch(&format!(
+                    "{columns} UPDATE meta SET value = '15' WHERE key = 'schema_version';"
+                ))
+                .expect("downgraded");
+        }
+        let mut log = Log::open(&path).expect("migrated");
+        assert_eq!(schema_version(&log), VERSION);
+        const { assert!(VERSION >= APPLIANCE_TIMING) };
+        log.write(|batch| {
+            batch.watched_appliance("ntp1")?;
+            batch.appliance(
+                Timestamp::from_second(1_800_000_060).expect("a time"),
+                &ApplianceStatus {
+                    name: "ntp1".to_owned(),
+                    pps_gps_stddev: Some(4.26e-9),
+                    ptp_state: Some("MASTER".to_owned()),
+                    clients_v6: Some(12),
+                    ..ApplianceStatus::default()
+                },
+            )
+        })
+        .expect("written");
+        let (old, new): (Option<f64>, Option<f64>) = log
+            .connection
+            .query_row(
+                "SELECT MIN(pps_gps_stddev), MAX(pps_gps_stddev) FROM appliance",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .expect("read");
+        assert_eq!((old, new), (Some(4.26e-9), Some(4.26e-9)));
+        let nulls: i64 = log
+            .connection
+            .query_row(
+                "SELECT COUNT(*) FROM appliance WHERE ptp_state IS NULL",
+                [],
+                |row| row.get(0),
+            )
+            .expect("read");
+        assert_eq!(nulls, 1);
         let _ = std::fs::remove_dir_all(&directory);
     }
 

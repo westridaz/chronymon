@@ -17,7 +17,7 @@ readonly DEJAVU=/usr/share/fonts/truetype/dejavu
 readonly HOURS=48
 # The other kinds of host the synthetic data ends as, each served too,
 # for their state rather than their history, so a few hours.
-readonly HOSTS=(ntp gpsd-stopped backups)
+readonly HOSTS=(ntp gpsd-stopped backups appliance)
 readonly HOST_HOURS=6
 
 REPO=$(cd "$(dirname "$0")/.." && pwd)

@@ -30,7 +30,8 @@ test:
 	$(CARGO) test --workspace
 
 SHELL_SCRIPTS := .githooks/commit-msg packaging/debian/postinst \
-	packaging/debian/postrm tools/capture-fixtures tools/with-web
+	packaging/debian/postrm tools/capture-fixtures tools/with-web \
+	docker/entrypoint.sh
 
 shellcheck:
 	shellcheck $(SHELL_SCRIPTS)

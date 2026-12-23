@@ -48,7 +48,7 @@
   <div id="load-chart"></div>
 </div>
 
-<div class="panel">
+<div class="panel" id="network-panel">
   <div id="network-chart"></div>
 </div>
 
@@ -146,10 +146,62 @@ function database(db) {
   ].map(statTile).join("");
 }
 
+// A watched appliance's health: its own temperatures, CPU and memory,
+// from its reads, in place of this host's.
+function watchedTiles(a, d) {
+  const s = a.series;
+  const reads = s.stratum.filter((v) => v != null);
+  const atOne = reads.length ? reads.filter((v) => v === 1).length / reads.length : null;
+  return [
+    { k: "at stratum 1, this range", v: percentPrecise(atOne), hint: "of the appliance's reads in the range" },
+    { k: "SoC temperature", v: celsius(a.temperature) },
+    { k: "board temperature", v: celsius(a.board_temperature) },
+    { k: "oscillator temperature", v: celsius(a.oscillator_temperature) },
+    { k: "CPU used", v: percent(a.cpu) },
+    { k: "memory used", v: a.memory_total ? percent(a.memory_used / a.memory_total) : "--" },
+    { k: "power", v: a.power_status ?? "--", tone: a.power_status && a.power_status !== "good" ? "warn" : "" },
+  ].map(statTile).join("");
+}
+
+function drawWatched(a, d) {
+  $("tiles").innerHTML = watchedTiles(a, d);
+  $("pool-panel").hidden = true;
+  $("network-panel").hidden = true;
+  if (!haveUplot) return;
+  const s = a.series;
+  const bounds = { from: d.from, to: d.to };
+  const chart = (id, title, series, data, format, zero = true) =>
+    charts.push(rangeChart($(id), { title, series, data: [s.t, ...data], height: CHART_HEIGHT, bounds, format, zero }));
+  chart("temperature-chart", "Temperatures", [
+    { label: "SoC", stroke: MATE, width: 2, value: (u, v) => celsius(v) },
+    { label: "board", stroke: TRACE, width: 2, value: (u, v) => celsius(v) },
+    { label: "oscillator", stroke: "#e45aa0", width: 2, value: (u, v) => celsius(v) },
+  ], [s.temperature, s.board_temperature, s.oscillator_temperature], celsius, false);
+  chart("load-chart", "CPU used",
+    [{ label: "CPU", stroke: TRACE, width: 2, value: (u, v) => percent(v) }], [s.cpu], percent);
+  const total = a.memory_total;
+  chart("memory-chart", "Memory used",
+    [{ label: "used", stroke: TRACE, width: 2, value: (u, v) => percent(v) }],
+    [s.memory_used.map((v) => (v == null || !total ? null : v / total))], percent);
+}
+
 async function load(signal) {
   const q = new URLSearchParams();
   setBounds(q, rangeBounds());
-  const d = await ask("/api/health?" + q, signal, HISTORY_TIMEOUT);
+  const status = lastStatus ?? await ask("/api/status", signal);
+  const [d, watched] = await Promise.all([
+    ask("/api/health?" + q, signal, HISTORY_TIMEOUT),
+    status.watched ? ask("/api/appliances?" + q, signal, HISTORY_TIMEOUT) : null,
+  ]);
+  const appliance = watched?.appliances.find((a) => a.name === status.watched);
+  if (appliance) {
+    for (const c of charts) c.destroy();
+    charts = [];
+    for (const id of ["pool-chart", "temperature-chart", "load-chart", "network-chart", "memory-chart"]) $(id).innerHTML = "";
+    $("database").innerHTML = database(d.database);
+    drawWatched(appliance, { from: watched.from, to: watched.to });
+    return;
+  }
   for (const c of charts) c.destroy();
   charts = [];
   $("tiles").innerHTML = tiles(d);

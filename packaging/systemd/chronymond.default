@@ -69,6 +69,14 @@
 # Their HTTP access list must let this host in.  None by default.
 #CHRONYMOND_APPLIANCES=ntp1=http://ntp1,ntp2=http://ntp2,ntp3=http://ntp3
 
+# One CenterClick appliance to watch alone, in place of chronyd, for a
+# dashboard of its own (docker/compose.yml runs one an appliance):
+# NAME=URL.  chronyd, its logs, PPS and gpsd are then not read.  Its
+# client list, /clientsjson, is read every
+# CHRONYMOND_WATCH_CLIENTS_INTERVAL seconds; 0 never.
+#CHRONYMOND_WATCH=ntp1=http://ntp1
+#CHRONYMOND_WATCH_CLIENTS_INTERVAL=3600
+
 # Seconds between counts of chronyd's client log (`clients`): its NTP
 # clients, by IP version, those active within as long, and the
 # busiest, on the Traffic page.  0 counts none.

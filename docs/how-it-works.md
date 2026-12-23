@@ -160,6 +160,53 @@ the source's name) also shows chronyd's offset of it, against this
 server's clock: the check none of them can make alone, charted over
 the range.
 
+## Watching an appliance
+
+chronymond can watch one `CenterClick` appliance alone, in place of
+chronyd (`CHRONYMOND_WATCH=NAME=URL`), for a dashboard of its own:
+the database records the appliance's name (`meta`
+`watched_appliance`), and chronymon-web then serves the appliance's
+Live page at `/` and keeps the nav to the pages it fills.  chronyd,
+its logs, PPS and gpsd are not read.
+
+Every 30 s it reads `/json`, and records
+
+- `status`: up while the appliance answers, down, with the reason,
+  while not; the strip says UNREACHABLE;
+- `appliance`: everything the status gives, schema 16 adding the
+  oscillator's discipline, the PPS's frequency, deviation and offsets
+  (the appliance's Timing Status: PPS-GPS, PPS-IN, PPS-OUT, PPS-HOLD),
+  PTP's port state, the power's status, the board's and oscillator's
+  temperatures and the clients by address family;
+- `server_stats`: requests received and responses sent, counted from
+  the packet rates, each a minute's average, as chronyd's counters
+  are: not across a gap of more than 4 reads, after which the
+  appliance's requests are not known;
+- every minute, `gnss`, `gnss_constellation` and `gnss_satellite`
+  from its receiver's fix and `sat_list`, and its place in whole
+  degrees unless the appliance hides its location (`HIDELOC`).
+
+Every `CHRONYMOND_WATCH_CLIENTS_INTERVAL` seconds, an hour by
+default, it reads the client list, `/clientsjson`: tens of megabytes
+on a busy appliance, read as it arrives, never held as text.  Its
+clients are counted as chronyd's client log is, the busiest kept and,
+with `CHRONYMOND_GEOIP`, placed by country.  At 0 the list is never
+read, and the counts come from the status alone.
+
+The Live page shows the appliance's status in its own groups (NTP,
+Timing, GPS, System) and charts its jitter, the PPS against the
+oscillator, its PLL frequency, the oscillator's discipline, its packet
+rates and its satellites.  GPS is the receiver page as for gpsd, with
+no signal path, which is chronyd's; Health charts the appliance's
+temperatures, CPU and memory.
+
+In Docker, `docker/compose.yml` runs one container an appliance from
+the published image, `ghcr.io/westridaz/chronymon`: its entrypoint
+starts both programs on the volume's database
+(`/var/lib/chronymon/chronymon.sqlite`), serving on port 8323, and the
+container stops when either does, for its restart policy to start
+both again.
+
 ## GPS
 
 The GPS page shows gpsd's receiver (`CHRONYMOND_GPSD`):

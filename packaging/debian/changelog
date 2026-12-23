@@ -1,3 +1,19 @@
+chronymon (1.8.0-1) unstable; urgency=medium
+
+  * A dashboard of its own for a CenterClick appliance chronymond cannot
+    run on: chronymond watches it alone, in place of chronyd
+    (CHRONYMOND_WATCH), reading its status every 30 s and its client
+    list every hour into the tables chronyd's server fills, so the GPS,
+    Traffic and Health pages show it; its Live page shows its NTP,
+    timing, GPS and system status and charts them.
+  * A Docker image, ghcr.io/westridaz/chronymon, amd64 and arm64, and
+    docker/compose.yml running a container an appliance: ntp1 on port
+    7123, ntp2 on 8123, ntp3 on 9123.
+  * The Servers page's appliances gain their timing, PTP and power.
+  * Schema 16.
+
+ -- Fournine <westridaz@users.noreply.github.com>  Wed, 23 Dec 2026 20:45:00 +0100
+
 chronymon (1.7.0-1) unstable; urgency=medium
 
   * A Servers page: this server beside the other NTP servers on the

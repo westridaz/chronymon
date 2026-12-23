@@ -62,6 +62,7 @@ mod pool;
 mod pps;
 mod retention;
 mod time;
+mod watch;
 
 /// Options, each also settable in the environment, which is how
 /// `/etc/default/chronymond` sets them.
@@ -164,6 +165,24 @@ struct Cli {
     #[arg(long, env = "CHRONYMOND_POOL_ADDRESS")]
     pool_address: Option<IpAddr>,
 
+    /// A `CenterClick` appliance to watch alone, in place of chronyd, for
+    /// a dashboard of its own: `NAME=URL`, or a host name.  Its status
+    /// is read every 30 s into the database, its client list every
+    /// `--watch-clients-interval`; chronyd, its logs, PPS and gpsd are not
+    /// read.
+    #[arg(long, env = "CHRONYMOND_WATCH")]
+    watch: Option<Appliance>,
+
+    /// Seconds between reads of the watched appliance's client list,
+    /// `/clientsjson`: tens of megabytes on a busy server.  0 reads it
+    /// never, and the client counts come from its status.
+    #[arg(
+        long,
+        env = "CHRONYMOND_WATCH_CLIENTS_INTERVAL",
+        default_value_t = 3600
+    )]
+    watch_clients_interval: u64,
+
     /// Other NTP servers to read the status of over HTTP, `CenterClick`'s
     /// NTP appliances: `NAME=URL`, comma-separated, such as
     /// `ntp1=http://10.0.50.11,ntp2=http://10.0.50.12`; a name the same
@@ -194,7 +213,20 @@ struct Cli {
 }
 
 fn main() -> ExitCode {
-    match run(&Cli::parse()) {
+    let cli = Cli::parse();
+    let ran = match &cli.watch {
+        Some(appliance) => watch::run(
+            appliance,
+            &watch::Options {
+                database: cli.database.clone(),
+                geoip: cli.geoip.clone(),
+                clients_every: Duration::from_secs(cli.watch_clients_interval),
+                retention_days: cli.retention_days,
+            },
+        ),
+        None => run(&cli),
+    };
+    match ran {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             eprintln!("chronymond: {e:#}");

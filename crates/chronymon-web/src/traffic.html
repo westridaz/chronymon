@@ -59,7 +59,7 @@
 </div>
 
 <div class="panel">
-  <h2>Since chronyd started</h2>
+  <h2 id="start-title">Since chronyd started</h2>
   <div class="readings" id="start-tiles"></div>
 </div>
 
@@ -85,6 +85,11 @@ let charts = [];
 const whole = (v) => (v == null ? "--" : Math.round(v).toLocaleString());
 const perSecond = (v) =>
   v == null ? "--" : v.toLocaleString(undefined, { maximumFractionDigits: v < 10 ? 2 : 1 });
+// What counts the requests and keeps the client list: chronyd, or the
+// appliance chronymond watches in its place.
+let server = "chronyd";
+const clientLog = () => (server === "chronyd" ? "chronyd's client log" : `${server}'s client list`);
+
 const share = (part, of) => (part == null || !of ? "" : ` (${((100 * part) / of).toFixed(part / of < 0.01 ? 2 : 1)}%)`);
 
 function rangeTiles(d, bounds) {
@@ -128,7 +133,7 @@ const pollWords = (log2) => (log2 == null ? "--" : age(2 ** log2));
 
 function clientTiles(c) {
   const l = c.latest;
-  if (!l) return `<span class="muted">not counted yet: chronymond counts chronyd's client log every few minutes</span>`;
+  if (!l) return `<span class="muted">not counted yet: chronymond counts ${esc(clientLog())} every so often</span>`;
   const share6 = l.clients ? ` (${Math.round((100 * l.ipv6) / l.clients)}%)` : "";
   const split = l.local_active != null;
   return [
@@ -136,7 +141,7 @@ function clientTiles(c) {
       ? { k: `internet, active last ${age(l.window)}`, v: whole(l.active - l.local_active) }
       : { k: `active, last ${age(l.window)}`, v: whole(l.active) },
     ...(split ? [{ k: `LAN, active last ${age(l.window)}`, v: whole(l.local_active) }] : []),
-    { k: "in chronyd's client log", v: whole(l.clients) },
+    { k: `in ${clientLog()}`, v: whole(l.clients) },
     { k: "IPv4", v: whole(l.ipv4) },
     { k: `IPv6${share6}`, v: whole(l.ipv6) },
     { k: "as of", v: new Date(l.at * 1000).toLocaleTimeString(), hint: local(l.at) },
@@ -242,7 +247,7 @@ function countries(c) {
   $("countries-globe").hidden = !have;
   if (!have) {
     $("countries-note").textContent = "";
-    $("countries-table").innerHTML = `<p class="muted">Set CHRONYMOND_GEOIP in /etc/default/chronymond to an ` +
+    $("countries-table").innerHTML = `<p class="muted">Set CHRONYMOND_GEOIP (in /etc/default/chronymond, or a container's environment) to an ` +
       `IP-to-country database (DB-IP's free IP to Country Lite, MMDB format) to count clients by country.</p>`;
     return;
   }
@@ -262,10 +267,14 @@ function countries(c) {
 async function load(signal) {
   const q = new URLSearchParams();
   setBounds(q, rangeBounds());
-  const [d, c] = await Promise.all([
+  const [d, c, status] = await Promise.all([
     ask("/api/traffic?" + q, signal, HISTORY_TIMEOUT),
     ask("/api/clients?" + q, signal, HISTORY_TIMEOUT),
+    lastStatus ?? ask("/api/status", signal),
   ]);
+  server = status.watched ?? "chronyd";
+  $("start-title").textContent = `Since ${server}'s counts started`;
+  if (server === "chronyd") $("start-title").textContent = "Since chronyd started";
   for (const c of charts) c.destroy();
   charts = [];
   $("range-tiles").innerHTML = rangeTiles(d);
@@ -319,7 +328,7 @@ async function load(signal) {
 function clientsChart(c) {
   if (!haveUplot || c.t.length < 2) return null;
   return rangeChart($("clients-chart"), {
-    title: "Clients active, and in chronyd's client log",
+    title: `Clients active, and in ${clientLog()}`,
     series: [
       { label: "active", stroke: TRACE, width: 2, value: (u, v) => whole(v) },
       { label: "in the log", stroke: MATE, width: 2, value: (u, v) => whole(v) },

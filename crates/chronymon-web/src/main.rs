@@ -51,6 +51,9 @@ const HEALTH: &str = include_str!("health.html");
 /// sky, and their signals.
 const GPS: &str = include_str!("gps.html");
 
+/// One appliance's dashboard, for a database that watches it alone.
+const APPLIANCE: &str = include_str!("appliance.html");
+
 /// This server and the other NTP servers chronymond reads, side by side.
 const SERVERS: &str = include_str!("servers.html");
 /// One screen for an unattended display: the clock's state in large
@@ -146,6 +149,7 @@ fn about(cli: &Cli, public: bool) -> Value {
         "version": env!("CARGO_PKG_VERSION"),
         "database": (!public).then(|| cli.database.display().to_string()),
         "public": public,
+        "watched": api::watched(&cli.database),
     })
 }
 
@@ -200,7 +204,10 @@ fn main() -> Result<()> {
         let (path, query) = target.split_once('?').unwrap_or((target, ""));
         let database = &cli.database;
         match path {
-            "/" => Response::ok(HTML, LIVE.to_owned()),
+            "/" => match api::watched(database) {
+                Some(_) => Response::ok(HTML, APPLIANCE.to_owned()),
+                None => Response::ok(HTML, LIVE.to_owned()),
+            },
             "/sources" => Response::ok(HTML, SOURCES.to_owned()),
             "/source" => Response::ok(HTML, SOURCE.to_owned()),
             "/refclocks" => Response::ok(HTML, REFCLOCKS.to_owned()),

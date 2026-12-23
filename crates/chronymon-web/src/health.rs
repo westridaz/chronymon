@@ -394,52 +394,84 @@ pub(crate) fn appliances(path: &Path, query: &str) -> Result<Value> {
             .latest_appliances()?
             .into_iter()
             .map(|latest| {
-                let mine: Vec<&ApplianceRow> = rows
-                    .iter()
-                    .filter(|r| r.name == latest.name && r.error.is_none())
-                    .collect();
+                let mine: Vec<&ApplianceRow> =
+                    rows.iter().filter(|r| r.name == latest.name).collect();
                 let thinned = thinned_to(&mine, MOST_APPLIANCE_POINTS);
                 let series = |f: fn(&ApplianceRow) -> Option<f64>| {
                     thinned.iter().map(|r| f(r)).collect::<Vec<_>>()
                 };
-                json!({
-                    "name": latest.name,
-                    "at": seconds(latest.at),
-                    "error": latest.error,
-                    "model": latest.model,
-                    "version": latest.version,
-                    "uptime": latest.uptime,
-                    "status": latest.status,
-                    "stratum": latest.stratum,
-                    "leap": latest.leap,
-                    "clock_jitter": latest.clock_jitter,
-                    "system_jitter": latest.system_jitter,
-                    "pll_frequency": latest.pll_frequency,
-                    "rx_rate": latest.rx_rate,
-                    "tx_rate": latest.tx_rate,
-                    "clients": latest.clients,
-                    "gnss_mode": latest.gnss_mode,
-                    "sats_seen": latest.sats_seen,
-                    "sats_used": latest.sats_used,
-                    "snr_mean": latest.snr_mean,
-                    "temperature": latest.temperature,
-                    "power": latest.power,
-                    "cpu": latest.cpu,
-                    "memory_used": latest.memory_used,
-                    "memory_total": latest.memory_total,
-                    "series": {
+                let mut appliance = appliance_json(&latest);
+                appliance["series"] = json!({
                         "t": thinned.iter().map(|r| seconds(r.at)).collect::<Vec<_>>(),
                         "rx_rate": series(|r| r.rx_rate),
+                        "tx_rate": series(|r| r.tx_rate),
+                        "clients": series(|r| counted(r.clients)),
                         "sats_used": series(|r| counted(r.sats_used)),
+                        "sats_seen": series(|r| counted(r.sats_seen)),
                         "snr_mean": series(|r| r.snr_mean),
                         "temperature": series(|r| r.temperature),
+                        "board_temperature": series(|r| r.board_temperature),
+                        "oscillator_temperature": series(|r| r.oscillator_temperature),
                         "clock_jitter": series(|r| r.clock_jitter),
+                        "system_jitter": series(|r| r.system_jitter),
+                        "pll_frequency": series(|r| r.pll_frequency),
+                        "discipline": series(|r| r.discipline),
+                        "pps_gps_stddev": series(|r| r.pps_gps_stddev),
+                        "pps_in_offset": series(|r| r.pps_in_offset),
+                        "pps_out_offset": series(|r| r.pps_out_offset),
+                        "pps_hold_offset": series(|r| r.pps_hold_offset),
                         "stratum": series(|r| counted(r.stratum)),
-                    },
-                })
+                        "cpu": series(|r| r.cpu),
+                        "memory_used": series(|r| r.memory_used),
+                });
+                appliance
             })
             .collect();
         Ok(json!({ "from": from, "to": to, "appliances": appliances }))
+    })
+}
+
+/// An appliance's read as JSON: what `/api/appliances` and, for an
+/// appliance watched alone, `/api/status` give of it.
+pub(crate) fn appliance_json(latest: &ApplianceRow) -> Value {
+    json!({
+        "name": latest.name,
+        "at": seconds(latest.at),
+        "error": latest.error,
+        "model": latest.model,
+        "version": latest.version,
+        "uptime": latest.uptime,
+        "status": latest.status,
+        "stratum": latest.stratum,
+        "leap": latest.leap,
+        "clock_jitter": latest.clock_jitter,
+        "system_jitter": latest.system_jitter,
+        "pll_frequency": latest.pll_frequency,
+        "rx_rate": latest.rx_rate,
+        "tx_rate": latest.tx_rate,
+        "clients": latest.clients,
+        "clients_v4": latest.clients_v4,
+        "clients_v6": latest.clients_v6,
+        "gnss_mode": latest.gnss_mode,
+        "sats_seen": latest.sats_seen,
+        "sats_used": latest.sats_used,
+        "snr_mean": latest.snr_mean,
+        "temperature": latest.temperature,
+        "board_temperature": latest.board_temperature,
+        "oscillator_temperature": latest.oscillator_temperature,
+        "power": latest.power,
+        "power_status": latest.power_status,
+        "cpu": latest.cpu,
+        "memory_used": latest.memory_used,
+        "memory_total": latest.memory_total,
+        "discipline": latest.discipline,
+        "pps_gps_stddev": latest.pps_gps_stddev,
+        "pps_in_offset": latest.pps_in_offset,
+        "pps_out_offset": latest.pps_out_offset,
+        "pps_hold_offset": latest.pps_hold_offset,
+        "pps_gps_frequency": latest.pps_gps_frequency,
+        "pps_out_frequency": latest.pps_out_frequency,
+        "ptp_state": latest.ptp_state,
     })
 }
 
