@@ -1620,6 +1620,28 @@ test("GPS: the orbits, the sky and a card per satellite", async ({ page }) => {
   await expect(page.locator("#globe canvas, #globe p.muted").first()).toBeVisible();
 });
 
+test("GPS: the signal path, from the sky to the clients, a box clicked for its detail", async ({ page }) => {
+  await page.goto("/gps");
+  const path = page.locator("#signal-path");
+  await expect(path.locator("#path-clock")).toBeVisible();
+  // The synthetic chronyd: PPS selected, NMEA unselectable, six servers, three shown.
+  await expect(page.locator("#path-summary")).toContainText("Serving PPS");
+  await expect(path.locator(".path-stage.serving")).toHaveCount(1);
+  await expect(path.locator(".path-stage.serving")).toContainText("PPS");
+  await expect(path.locator(".path-more")).toHaveText("+3 more NTP servers");
+  for (const id of ["gps", "net", "ntp", "pool", "clients", "browser"]) await expect(path.locator(`#path-${id}`)).toBeVisible();
+  await expect(path.locator("#path-browser")).toContainText(/clock (in step|\d)/);
+  // A link each way per receiver, and one per output.
+  expect(await path.locator(".path-link").count()).toBe(2 * 5 + 4);
+  await expect(path.locator(".path-link.is-serving").first()).toBeAttached();
+  await expect(path.locator(".path-link.is-down").first()).toBeAttached();
+  await path.locator("#path-clock").click();
+  await expect(page.locator("#path-detail")).toBeVisible();
+  await expect(page.locator("#path-detail")).toContainText("RMS offset");
+  await path.locator("#path-clock").click();
+  await expect(page.locator("#path-detail")).toBeHidden();
+});
+
 test("GPS: the signal map shades the sky, red where the antenna is blocked", async ({ page }) => {
   await page.goto("/gps");
   await expect(page.locator("#sky svg")).toBeVisible();

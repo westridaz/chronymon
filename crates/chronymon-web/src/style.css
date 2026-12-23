@@ -312,6 +312,92 @@ pre.tempcomp { margin: 0; overflow-x: auto; padding: 10px 84px 10px 12px; backgr
 .gps-kiosk .cards-note, .gps-kiosk .tracks-toggle, .gps-kiosk #sat-detail { display: none; }
 .gps-kiosk .gps-box { height: calc(100vh - 470px); min-height: 280px; }
 .gps-kiosk .sat-card { pointer-events: none; }
+/* GPS: the signal path, after the NTP1 dashboard's: signals, receivers,
+   the clock and its outputs, each link a glow, a line and the time
+   flowing along it; serving thicker, standing by dashed and slower,
+   down dotted, without glow or flow. */
+#path-panel { background: #070e1a; border-color: #16283a; }
+.path-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 14px; margin-bottom: 6px; }
+.path-head h2 { margin: 0; color: #7dd3fc; }
+.path-summary { font-size: 12px; color: var(--dim); }
+.path-summary b { color: #7dd3fc; font-weight: 600; }
+.path-summary b.bad { color: var(--bad); }
+.path-legend { font-size: 11px; color: var(--dim); display: flex; align-items: center; gap: 6px; }
+.path-legend .lg { display: inline-block; width: 18px; height: 0; border-top: 2px solid #38bdf8; margin-left: 8px; }
+.path-legend .lg.standby { border-top-style: dashed; opacity: 0.7; }
+.path-legend .lg.down { border-top: 2px dotted #f87171; }
+.signal-path { position: relative; display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.1fr) minmax(0, 0.8fr) minmax(0, 1fr);
+               grid-template-rows: auto repeat(var(--rows, 4), auto); column-gap: 64px; row-gap: 12px; align-items: center;
+               padding: 12px 14px 16px; border-radius: 8px;
+               background-image: linear-gradient(rgba(56, 189, 248, 0.045) 1px, transparent 1px),
+                                 linear-gradient(90deg, rgba(56, 189, 248, 0.045) 1px, transparent 1px);
+               background-size: 24px 24px; }
+.path-heading { grid-row: 1; font-size: 10px; letter-spacing: 0.08em; text-transform: uppercase; color: #64748b; }
+.path-cell { position: relative; z-index: 1; display: flex; flex-direction: column; justify-content: center; min-width: 0; }
+.path-outputs { gap: 12px; }
+@media (max-width: 1000px) {
+  .signal-path { grid-template-columns: minmax(0, 1fr); column-gap: 0; }
+  .signal-path > * { grid-column: 1 !important; grid-row: auto !important; }
+  .path-links { display: none; }
+}
+.path-stage, .path-clock { font: inherit; text-align: left; cursor: pointer; display: flex; flex-direction: column; gap: 1px;
+              position: relative; background: rgba(15, 23, 42, 0.92); border: 1px solid #22385a; border-radius: 9px;
+              padding: 8px 11px 9px; font-size: 11px; color: var(--dim); }
+.path-stage:hover, .path-clock:hover { border-color: #38bdf8; }
+.path-stage.picked, .path-clock.picked { outline: 2px solid #38bdf8; outline-offset: 2px; }
+.path-stage.ok, .path-clock.ok { --tone: #38bdf8; }
+.path-stage.warn, .path-clock.warn { --tone: var(--warn); }
+.path-stage.bad, .path-clock.bad { --tone: var(--bad); }
+.path-stage.off { --tone: transparent; opacity: 0.6; border-style: dashed; }
+.path-stage.standby { border-style: dashed; opacity: 0.85; }
+.path-stage.serving { border-color: #38bdf8; box-shadow: 0 0 16px rgba(56, 189, 248, 0.35), inset 0 0 12px rgba(56, 189, 248, 0.08); }
+.path-serving { position: absolute; top: -9px; right: 10px; background: #38bdf8; color: #05202c; font-size: 9px;
+                font-weight: 700; text-transform: uppercase; letter-spacing: 0.06em; padding: 1px 7px; border-radius: 999px; }
+.path-title { display: flex; align-items: center; color: var(--text); font-weight: 600; font-size: 12px; overflow: hidden;
+              text-overflow: ellipsis; white-space: nowrap; }
+.path-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--tone, #475569); flex: none;
+            box-shadow: 0 0 6px var(--tone, transparent); margin-left: auto; }
+.path-stage.off .path-dot, .path-stage.standby .path-dot { background: transparent; border: 1px solid #94a3b8; box-shadow: none; }
+.path-value { color: var(--text); font-size: 13px; font-weight: 700; margin-top: 3px; }
+.path-line { overflow-wrap: anywhere; }
+.path-more { font-size: 11px; color: #64748b; padding-left: 4px; }
+.path-clock { align-items: center; text-align: center; padding: 14px 12px; width: 100%; max-width: 230px; margin: 0 auto; border: 1.5px solid #38bdf8;
+              box-shadow: 0 0 22px rgba(56, 189, 248, 0.3), inset 0 0 16px rgba(56, 189, 248, 0.08); }
+.path-clock.warn { border-color: var(--warn); box-shadow: 0 0 18px color-mix(in srgb, var(--warn) 30%, transparent); }
+.path-clock.bad { border-color: var(--bad); box-shadow: 0 0 18px color-mix(in srgb, var(--bad) 30%, transparent); }
+.path-clock .path-dot { position: absolute; top: 9px; right: 9px; }
+.path-clock-name { color: #7dd3fc; font-size: 13px; margin-top: 4px; }
+.path-ring { width: 54px; height: 54px; }
+.path-ring circle { fill: none; stroke: #1e3a5f; stroke-width: 3; }
+.path-ring .tick { stroke: #38bdf8; stroke-linecap: round; transform: rotate(-90deg); transform-origin: 20px 20px;
+                   stroke-dasharray: 106.8; stroke-dashoffset: calc(106.8 * (1 - var(--done, 0)));
+                   filter: drop-shadow(0 0 3px #38bdf8); transition: stroke-dashoffset 0.25s linear; }
+.path-ring text { fill: var(--text); font-size: 12px; font-weight: 700; font-family: var(--font); }
+.path-detail { margin-top: 12px; padding: 12px 14px; border: 1px solid #22385a; border-radius: 9px; background: rgba(15, 23, 42, 0.92); }
+.path-detail-title { display: flex; align-items: center; gap: 8px; font-weight: 700; color: var(--text); margin-bottom: 10px; }
+.path-detail-title .path-dot { margin-left: 0; }
+.path-detail-title.ok { --tone: #38bdf8; } .path-detail-title.warn { --tone: var(--warn); } .path-detail-title.bad { --tone: var(--bad); }
+.path-detail-rows { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 8px 20px; }
+.path-detail-rows div { display: flex; flex-direction: column; }
+.path-detail-rows .k { font-size: 10px; text-transform: uppercase; letter-spacing: 0.06em; color: #64748b; }
+.path-detail-rows .v { color: var(--text); font-weight: 600; }
+.path-hint { margin: 8px 0 0; font-size: 11px; text-align: right; }
+.path-links { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; overflow: visible; z-index: 0; }
+.path-link path { fill: none; stroke: var(--c); stroke-linecap: round; }
+.path-link .glow { stroke-width: 7; opacity: 0.1; }
+.path-link .line { stroke-width: 1.5; opacity: 0.55; }
+.path-link .flow { stroke-width: 2; stroke-dasharray: 2 10; opacity: 0.9; animation: path-flow 0.9s linear infinite; }
+.path-link.is-serving .glow { stroke-width: 11; opacity: 0.2; }
+.path-link.is-serving .line { stroke-width: 2.4; opacity: 0.85; }
+.path-link.is-serving .flow { stroke-width: 2.6; stroke-dasharray: 3 8; }
+.path-link.is-standby .line { stroke-dasharray: 5 5; opacity: 0.4; }
+.path-link.is-standby .glow { opacity: 0.04; }
+.path-link.is-standby .flow { opacity: 0.35; animation-duration: 2.2s; }
+.path-link.is-down .line { stroke: #64748b; stroke-dasharray: 1.5 5; opacity: 0.45; }
+.path-link.is-down .glow, .path-link.is-down .flow { display: none; }
+@keyframes path-flow { to { stroke-dashoffset: -24; } }
+@media (prefers-reduced-motion: reduce) { .path-link .flow { animation: none; } }
+.gps-kiosk #path-panel { display: none; }
 .tracks-toggle { margin-left: auto; font-size: 11px; font-weight: normal; color: var(--dim); text-transform: none;
                  letter-spacing: 0; display: flex; align-items: center; gap: 4px; }
 .tracks-toggle.tracks-next { margin-left: 10px; }

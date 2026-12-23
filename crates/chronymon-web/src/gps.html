@@ -24,6 +24,19 @@
   <a href="/distribution">Distribution</a>
 </nav>
 
+<div class="panel" id="path-panel">
+  <div class="path-head">
+    <h2>Signal path</h2>
+    <span id="path-summary" class="path-summary"></span>
+    <span class="grow"></span>
+    <span class="path-legend"><i class="lg serving"></i>feeding the time <i class="lg standby"></i>measured, standing by
+      <i class="lg down"></i>down</span>
+  </div>
+  <div class="signal-path" id="signal-path"><span class="muted">loading...</span></div>
+  <div class="path-detail" id="path-detail" hidden></div>
+  <p class="muted path-hint">Click a box for its detail.</p>
+</div>
+
 <div class="panel" id="range-panel">
   <div class="controls">
     <span class="grow"></span>
@@ -120,6 +133,305 @@ function receiver(r, n) {
   return `<div class="readings">${tiles}</div>${table}` +
     `<div id="gps-sats-${n}" style="margin-top: 14px"></div><div id="gps-snr-${n}"></div>`;
 }
+
+// ------------------------------------------------------- signal path
+//
+// Where the time comes from, after the NTP1 dashboard's signal path, in
+// four columns: the signals (the GPS sky, the internet), the receivers
+// (each source chronyd reads: its refclocks and its NTP servers), the
+// clock (chronyd), and the outputs (what it serves).  Each link is a
+// glow, a line and the time flowing along it: serving, the path the
+// time takes now; standing by, measured but not used; or down.  A box
+// clicked shows its detail.
+
+// A refclock giving the second's edge rather than the time of day, by
+// its name: PPS, or chrony's PPS locked to NMEA ("PSM").
+const EDGE_REFCLOCK = /^(PPS|PSM)|pps/i;
+// The fewest satellites a navigating fix wants.
+const FEWEST_SATELLITES = 4;
+// A pool score below this takes the server out of the pool's rotation.
+const POOL_IN = 10;
+// Requests per second as last read, from up to this many seconds back,
+// and the age past which the box says how old that is.
+const CLIENTS_SPAN = 3600;
+const CLIENTS_FRESH = 600;
+// The NTP servers shown as receivers; the rest are counted in one more.
+const MOST_SERVERS = 3;
+// A link's color by what it carries.
+const LINK_COLORS = { gps: "#38bdf8", edge: "#a78bfa", net: "#94a3b8", out: "#4ade80" };
+
+// The boxes as drawn, by id, with their detail; the links between them.
+let pathBoxes = {};
+let pathLinks = [];
+let pathPicked = null;
+
+// A box: its id, title, headline, lines, tone (ok, warn, bad, off), and
+// detail rows [key, value] for when it is clicked.
+function box({ id, title, value, lines = [], tone = "ok", serving = false, detail = [], kind = "" }) {
+  pathBoxes[id] = { title, detail, tone };
+  return `<button type="button" class="path-stage ${tone}${serving ? " serving" : ""}${kind ? ` ${kind}` : ""}` +
+    `${pathPicked === id ? " picked" : ""}" id="path-${id}" data-box="${id}">` +
+    (serving ? `<span class="path-serving">serving</span>` : "") +
+    `<span class="path-title">${esc(title)}<i class="path-dot"></i></span>` +
+    `<span class="path-value">${esc(value)}</span>` +
+    lines.map((l) => `<span class="path-line">${esc(l)}</span>`).join("") + `</button>`;
+}
+
+const reach = (r) => (r == null ? "--" : Number(r).toString(8));
+const sourceState = (s) =>
+  s.state === "selected" ? "selected" : s.selection_state === "+" ? "combined" : s.state.replaceAll("_", " ");
+const reaches = (s) => (s.report?.reachability ?? 0) > 0;
+const isSelected = (s) => s.state === "selected";
+
+// The reader's own browser, as it last asked the server: how long the
+// answer took, ms, and how far its clock is from the server's, ms,
+// positive ahead: the server's time put at the trip's middle, so to
+// within half the trip.
+let browserTrip = null;
+let browserOffset = null;
+
+async function signalPath(signal, gnss) {
+  const since = Math.floor(Date.now() / 1000 - CLIENTS_SPAN);
+  const asked = performance.now();
+  const askedAt = Date.now();
+  const status = await ask("/api/status", signal);
+  browserTrip = performance.now() - asked;
+  browserOffset = status.now == null ? null : askedAt + browserTrip / 2 - status.now * 1000;
+  const [sources, traffic, health, clients] = await Promise.all([
+    ask("/api/sources", signal),
+    ask(`/api/traffic?from=${since}`, signal, HISTORY_TIMEOUT),
+    ask(`/api/health?from=${since}`, signal, HISTORY_TIMEOUT),
+    ask(`/api/clients?from=${since}`, signal, HISTORY_TIMEOUT),
+  ]);
+  pathBoxes = {};
+  const r = gnss?.receivers?.[0];
+  const live = sources.filter((s) => !s.removed);
+  const refclocks = live.filter((s) => s.mode === "refclock");
+  const servers = live.filter((s) => s.mode !== "refclock");
+  // The servers shown: the selected first, then the reachable.
+  const shownServers = [...servers]
+    .sort((a, b) => isSelected(b) - isSelected(a) || reaches(b) - reaches(a) || a.name.localeCompare(b.name))
+    .slice(0, MOST_SERVERS);
+  const hiddenServers = servers.length - shownServers.length;
+  const up = status.status?.state === "up";
+  const t = status.tracking;
+  const synced = up && t && t.stratum > 0 && t.stratum < 16 && t.leap !== "unsynchronised";
+  const edgeServing = refclocks.some((s) => isSelected(s) && EDGE_REFCLOCK.test(s.name));
+
+  // ---- signals
+  const used = r?.used ?? 0;
+  const gpsTone = !r ? "off" : used < 1 ? "bad" : used < FEWEST_SATELLITES || (r.snr_used_mean ?? 0) < 25 ? "warn" : "ok";
+  const gps = box({
+    id: "gps", title: "GPS", value: r ? `${used}/${r.seen}` : "--",
+    lines: r ? [`${r.fix} · ${dbhz(r.snr_used_mean)}`] : ["no receiver"], tone: gpsTone,
+    detail: r ? [["receiver", r.device], ["fix", r.fix], ["satellites used / seen", `${used} / ${r.seen}`],
+      ["mean signal, used", dbhz(r.snr_used_mean)], ["PDOP / TDOP", `${r.pdop?.toFixed(1) ?? "--"} / ${r.tdop?.toFixed(1) ?? "--"}`],
+      ...r.constellations.map((c) => [c.name, `${c.used} used of ${c.seen}, ${dbhz(c.snr_used_mean)}`])] : [],
+  });
+  const reachable = servers.filter(reaches).length;
+  const net = box({
+    id: "net", title: "Internet", value: `${reachable}/${servers.length}`, lines: ["NTP servers reached"],
+    tone: !servers.length ? "off" : reachable ? "ok" : "bad",
+    detail: servers.map((s) => [s.name, `${sourceState(s)}, reach ${reach(s.report?.reachability)}`]),
+  });
+
+  // ---- receivers: each source chronyd reads
+  const sourceBox = (s, kind) => {
+    const tone = isSelected(s) || s.selection_state === "+" ? "ok" : reaches(s) ? "standby" : "bad";
+    return box({
+      id: `src-${s.id}`, title: s.name, value: seconds(s.stats?.estimated_offset, true),
+      lines: [`${sourceState(s)} · reach ${reach(s.report?.reachability)}`],
+      tone: tone === "standby" ? "ok" : tone, serving: isSelected(s), kind: tone === "standby" ? "standby" : "",
+      detail: [["kind", s.mode === "refclock" ? "refclock" : `NTP ${s.mode}`], ["state", sourceState(s)],
+        ["reach", reach(s.report?.reachability)], ["poll", s.report?.poll != null ? `${2 ** s.report.poll} s` : "--"],
+        ["stratum", s.report?.stratum ?? "--"], ["offset", seconds(s.stats?.estimated_offset, true)],
+        ["jitter", seconds(s.stats?.standard_deviation)], ["samples", s.stats?.samples ?? "--"]],
+    });
+  };
+  const receivers = [
+    ...refclocks.map((s) => ({ s, html: sourceBox(s, "gps"), from: "gps" })),
+    ...shownServers.map((s) => ({ s, html: sourceBox(s, "net"), from: "net" })),
+  ];
+  const more = hiddenServers > 0
+    ? `<div class="path-more">+${hiddenServers} more NTP server${hiddenServers === 1 ? "" : "s"}</div>` : "";
+
+  // ---- clock
+  const chronyTone = !up || !synced ? "bad" : status.on_backups || t.stratum > 1 ? "warn" : "ok";
+  const clock = `<button type="button" class="path-clock ${chronyTone}${pathPicked === "clock" ? " picked" : ""}" ` +
+    `id="path-clock" data-box="clock">` +
+    `<svg class="path-ring" viewBox="0 0 40 40"><circle cx="20" cy="20" r="17"/><circle class="tick" cx="20" cy="20" r="17"/>` +
+    `<text x="20" y="24.5" text-anchor="middle" id="path-second">--</text></svg>` +
+    `<span class="path-clock-name">This server</span>` +
+    `<span class="path-value">±${seconds(t?.values?.rms_offset)}</span>` +
+    `<span class="path-line">${synced ? `stratum ${t.stratum} · ${esc(status.reference_name ?? "?")}` : up ? "not synchronized" : "chronyd down"}</span>` +
+    `<i class="path-dot"></i></button>`;
+  pathBoxes.clock = {
+    title: "This server", tone: chronyTone,
+    detail: t ? [["stratum", t.stratum], ["time from", status.reference_name ?? "--"], ["last offset", seconds(t.values?.last_offset, true)],
+      ["RMS offset", seconds(t.values?.rms_offset)], ["frequency", `${t.values?.frequency?.toFixed(3)} ppm`],
+      ["residual frequency", `${t.values?.residual_frequency?.toFixed(3)} ppm`], ["skew", `${t.values?.skew?.toFixed(3)} ppm`],
+      ["root delay", seconds(t.values?.root_delay)], ["root dispersion", seconds(t.values?.root_dispersion)],
+      ["leap", t.leap], ["on backups", status.on_backups ? "yes" : "no"]] : [],
+  };
+
+  // ---- outputs
+  const rates = traffic.received ?? [];
+  const last = rates.findLastIndex((v) => v != null);
+  const rate = last < 0 ? null : rates[last];
+  const rateAge = last < 0 ? null : Date.now() / 1000 - traffic.t[last];
+  const pool = health.pool?.latest?.score;
+  const latest = clients.latest;
+  const outputs = [
+    { id: "ntp", title: "NTP server", value: rate == null ? "--" : `${rate.toFixed(1)}`, lines: ["requests / s" + (rateAge > CLIENTS_FRESH ? `, ${age(rateAge)} ago` : "")],
+      on: rate != null && rate > 0,
+      detail: [["requests / s", rate == null ? "--" : rate.toFixed(1)], ["received, since chronyd started", whole(traffic.latest?.received)],
+        ["sent", whole(traffic.latest?.sent)], ["dropped", whole(traffic.latest?.dropped)], ["interleaved", whole(traffic.latest?.interleaved)]] },
+    { id: "pool", title: "NTP Pool", value: pool == null ? "--" : pool.toFixed(1), lines: [pool == null ? "no score" : pool >= POOL_IN ? "score · in the pool" : "score · out of the pool"],
+      on: pool != null && pool >= POOL_IN, tone: pool == null ? "off" : pool >= POOL_IN ? "ok" : "warn",
+      detail: [["score", pool == null ? "--" : pool.toFixed(2)], ["in rotation from", `${POOL_IN}`]] },
+    { id: "clients", title: "Clients", value: latest ? whole(latest.active) : "--",
+      lines: [clients.countries?.length ? `active · ${clients.countries.length} countries` : "active"], on: !!latest?.active,
+      detail: latest ? [["clients", whole(latest.clients)], ["active", whole(latest.active)], ["IPv4 / IPv6", `${whole(latest.ipv4)} / ${whole(latest.ipv6)}`],
+        ["on the LAN", whole(latest.local)], ...(clients.countries ?? []).slice(0, 5).map((c) => [countryNameOf(c.country), whole(c.clients)])] : [] },
+    { id: "browser", title: "Your browser", value: browserTrip == null ? "--" : `${browserTrip.toFixed(1)} ms`,
+      lines: ["round trip", browserOffset == null ? "" : `clock ${clockWords(browserOffset, browserTrip)}`].filter(Boolean),
+      on: true, tone: browserOffset != null && Math.abs(browserOffset) > BROWSER_CLOCK_OFF ? "warn" : "ok",
+      detail: [["round trip to the server", browserTrip == null ? "--" : `${browserTrip.toFixed(1)} ms`],
+        ["your clock", browserOffset == null ? "--" : clockWords(browserOffset, browserTrip)],
+        ["to within", browserTrip == null ? "--" : `±${(browserTrip / 2).toFixed(1)} ms, half the round trip`]] },
+  ];
+  const outputHtml = outputs
+    .map((o) => box({ id: o.id, title: o.title, value: o.value, lines: o.lines, tone: o.tone ?? (o.on ? "ok" : "off"), detail: o.detail }))
+    .join("");
+
+  // ---- summary
+  const servingSource = live.find(isSelected);
+  const viaRef = refclocks.filter(isSelected).length;
+  $("path-summary").innerHTML = (synced
+    ? `<b>Serving ${esc(status.reference_name ?? "?")}</b>${servingSource && servingSource.mode !== "refclock" ? " from the internet" : " via GPS"}`
+    : `<b class="bad">Not serving time</b>`) +
+    ` · ${viaRef} of ${refclocks.length} refclocks · ${servers.filter(isSelected).length} of ${servers.length} NTP servers in use`;
+
+  const rows = receivers.length + (more ? 1 : 0);
+  const gpsRows = Math.max(1, refclocks.length);
+  const netRows = Math.max(1, shownServers.length + (more ? 1 : 0));
+  $("signal-path").style.setProperty("--rows", rows);
+  $("signal-path").innerHTML =
+    `<div class="path-heading" style="grid-column:1">Signals</div><div class="path-heading" style="grid-column:2">Receivers</div>` +
+    `<div class="path-heading" style="grid-column:3">Clock</div><div class="path-heading" style="grid-column:4">Outputs</div>` +
+    `<div class="path-cell" style="grid-column:1;grid-row:2 / span ${gpsRows}">${gps}</div>` +
+    (servers.length ? `<div class="path-cell" style="grid-column:1;grid-row:${2 + gpsRows} / span ${netRows}">${net}</div>` : "") +
+    receivers.map((x, i) => `<div class="path-cell" style="grid-column:2;grid-row:${2 + i}">${x.html}</div>`).join("") +
+    (more ? `<div class="path-cell" style="grid-column:2;grid-row:${2 + receivers.length}">${more}</div>` : "") +
+    `<div class="path-cell" style="grid-column:3;grid-row:2 / span ${rows}">${clock}</div>` +
+    `<div class="path-cell path-outputs" style="grid-column:4;grid-row:2 / span ${rows}">${outputHtml}</div>` +
+    `<svg class="path-links" aria-hidden="true"></svg>`;
+
+  // ---- links
+  const linkState = (s) => {
+    if (!reaches(s)) return "down";
+    // The time of day numbers the seconds the pulses mark: it serves while they do.
+    if (isSelected(s) || (edgeServing && !EDGE_REFCLOCK.test(s.name) && s.mode === "refclock")) return "serving";
+    return "standby";
+  };
+  pathLinks = [
+    ...receivers.map(({ s, from }) => {
+      const kind = from === "net" ? "net" : EDGE_REFCLOCK.test(s.name) ? "edge" : "gps";
+      const st = from === "gps" && (gpsTone === "bad" || gpsTone === "off") ? "down" : linkState(s);
+      return [{ from, to: `src-${s.id}`, kind, state: st }, { from: `src-${s.id}`, to: "clock", kind, state: st }];
+    }).flat(),
+    ...outputs.map((o) => ({ from: "clock", to: o.id, kind: "out",
+      state: !synced ? "down" : o.on ? "serving" : o.tone === "off" ? "down" : "standby" })),
+  ];
+  drawLinks();
+  showDetail();
+}
+
+// A browser clock further off than this, ms, is worth a look.
+const BROWSER_CLOCK_OFF = 1000;
+// How far the reader's clock is off, as said: within half the trip is
+// "in step", as the measure can say no better.
+function clockWords(offset, trip) {
+  if (Math.abs(offset) <= trip / 2) return "in step";
+  const size = Math.abs(offset) >= 1000 ? `${(Math.abs(offset) / 1000).toFixed(2)} s` : `${Math.abs(offset).toFixed(0)} ms`;
+  return `${size} ${offset > 0 ? "ahead" : "behind"}`;
+}
+
+const whole = (v) => (v == null ? "--" : Math.round(v).toLocaleString());
+
+// Country names, as the Traffic page has them.
+const regionNames = (() => {
+  try {
+    return new Intl.DisplayNames(["en"], { type: "region" });
+  } catch {
+    return null;
+  }
+})();
+const countryNameOf = (iso) => {
+  try {
+    return regionNames?.of(iso) ?? iso;
+  } catch {
+    return iso;
+  }
+};
+
+// The links drawn over the boxes once they are laid out, and again on a
+// resize: each a glow, a line and the time flowing along it.
+function drawLinks() {
+  const host = $("signal-path");
+  const svg = host.querySelector(".path-links");
+  if (!svg) return;
+  const area = host.getBoundingClientRect();
+  svg.setAttribute("viewBox", `0 0 ${area.width} ${area.height}`);
+  const at = (id, side) => {
+    const el = $(`path-${id}`);
+    if (!el) return null;
+    const r = el.getBoundingClientRect();
+    return [side === "out" ? r.right - area.left : r.left - area.left, r.top - area.top + r.height / 2];
+  };
+  svg.innerHTML = pathLinks
+    .map((l) => {
+      const a = at(l.from, "out");
+      const b = at(l.to, "in");
+      if (!a || !b) return "";
+      const [x1, y1] = a;
+      const [x2, y2] = b;
+      const bend = Math.max(16, (x2 - x1) * 0.5);
+      const d = `M${x1},${y1} C${x1 + bend},${y1} ${x2 - bend},${y2} ${x2},${y2}`;
+      return `<g class="path-link is-${l.state}" style="--c:${LINK_COLORS[l.kind]}">` +
+        `<path class="glow" d="${d}"/><path class="line" d="${d}"/><path class="flow" d="${d}"/></g>`;
+    })
+    .join("");
+}
+new ResizeObserver(() => drawLinks()).observe($("signal-path"));
+
+// The clock's ring: the second, ticking.
+setInterval(() => {
+  const el = $("path-second");
+  if (!el) return;
+  const second = new Date().getSeconds();
+  el.textContent = String(second);
+  el.parentElement.querySelector(".tick")?.style.setProperty("--done", String(second / 60));
+}, 250);
+
+// A box clicked: its detail below the path; clicked again, or another's.
+function showDetail() {
+  const el = $("path-detail");
+  const b = pathPicked && pathBoxes[pathPicked];
+  el.hidden = !b;
+  if (!b) return;
+  el.innerHTML = `<div class="path-detail-title ${b.tone}"><i class="path-dot"></i>${esc(b.title)}</div>` +
+    `<div class="path-detail-rows">${b.detail.map(([k, v]) => `<div><span class="k">${esc(k)}</span>` +
+      `<span class="v">${esc(String(v ?? "--"))}</span></div>`).join("")}</div>`;
+}
+$("signal-path").addEventListener("click", (e) => {
+  const el = e.target.closest("[data-box]");
+  if (!el) return;
+  pathPicked = pathPicked === el.dataset.box ? null : el.dataset.box;
+  for (const b of $("signal-path").querySelectorAll("[data-box]")) b.classList.toggle("picked", b.dataset.box === pathPicked);
+  showDetail();
+});
+
 
 // Each constellation's color, as the NTP1 dashboard has them; every
 // satellite also carries its letter, so none is told by color alone.
@@ -418,6 +730,9 @@ async function load(signal) {
     : `<p class="muted">no receiver: set CHRONYMOND_GPSD in /etc/default/chronymond to where gpsd listens</p>`;
   views(s);
   satelliteHistory();
+  signalPath(signal, g).catch((e) => {
+    if (!(e instanceof Superseded)) $("signal-path").innerHTML = `<p class="muted">${esc(e.message)}</p>`;
+  });
   if (!haveUplot) return;
   g.receivers.forEach((r, n) => {
     const gx = g.t.map((t) => t + g.width / 2);
@@ -469,6 +784,9 @@ setInterval(() => {
   if (document.hidden) return;
   liveRead?.abort();
   liveRead = new AbortController();
+  ask("/api/gnss?from=" + Math.floor(Date.now() / 1000 - LIVE_SPAN), liveRead.signal, HISTORY_TIMEOUT)
+    .then((g) => signalPath(liveRead.signal, g))
+    .catch(() => {});
   skyNow(liveRead.signal)
     .then(views)
     .catch((e) => {

@@ -147,6 +147,18 @@ nothing is counted.
 
 The GPS page shows gpsd's receiver (`CHRONYMOND_GPSD`):
 
+- **The signal path**, at the top, after the NTP1 dashboard's: the
+  signals (the GPS sky, the internet), the receivers (each source
+  chronyd reads, its refclocks and its NTP servers, the selected one
+  marked serving), the clock (chronyd, a ring ticking with the second)
+  and the outputs (requests served, the NTP Pool's score, the active
+  clients, and the reader's own browser: its round trip, and how far
+  its clock is from the server's, to within half of that).  Each link
+  is serving, the path the time takes now; standing by, measured but
+  not used; or down.  The time of day serves while the PPS does, as it
+  numbers the seconds the pulses mark.  A box clicked shows its
+  detail.
+
 - **3D orbital view**: the Earth at night, the receiver on it, and
   each satellite in view where it is in space, the satellites in use
   glowing, each with its last ten minutes as a trail and its orbit
