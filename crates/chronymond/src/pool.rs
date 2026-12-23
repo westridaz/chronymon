@@ -35,36 +35,41 @@ struct Fetched {
     monitors: Option<Vec<PoolMonitor>>,
 }
 
-/// The fetching thread's findings, as they arrive.
+/// The fetching threads' findings, as they arrive, each by the address
+/// it is of.
 #[derive(Debug)]
 pub(crate) struct Pool {
-    address: IpAddr,
-    fetched: mpsc::Receiver<Fetched>,
+    fetched: mpsc::Receiver<(IpAddr, Fetched)>,
 }
 
 impl Pool {
-    /// Start fetching the score of `address`.
-    pub(crate) fn start(address: IpAddr) -> std::io::Result<Self> {
+    /// Start fetching the scores of `addresses`, each on a thread of its
+    /// own.
+    pub(crate) fn start(addresses: &[IpAddr]) -> std::io::Result<Self> {
         let (send, fetched) = mpsc::channel();
-        thread::Builder::new()
-            .name("chronymond-pool".to_owned())
-            .spawn(move || fetch_forever(address, &send))?;
-        Ok(Self { address, fetched })
+        for &address in addresses {
+            let send = send.clone();
+            thread::Builder::new()
+                .name("chronymond-pool".to_owned())
+                .spawn(move || fetch_forever(address, &send))?;
+        }
+        Ok(Self { fetched })
     }
 
     /// Record whatever arrived since the last poll.
     pub(crate) fn poll(&self, batch: &Batch<'_>) -> chronymon_log::error::Result<()> {
-        for fetched in self.fetched.try_iter() {
-            batch.pool_scores(&self.address.to_string(), &fetched.scores)?;
+        for (address, fetched) in self.fetched.try_iter() {
+            let address = address.to_string();
+            batch.pool_scores(&address, &fetched.scores)?;
             if let Some(monitors) = &fetched.monitors {
-                batch.pool_monitors(monitors)?;
+                batch.pool_monitors(&address, monitors)?;
             }
         }
         Ok(())
     }
 }
 
-fn fetch_forever(address: IpAddr, send: &mpsc::Sender<Fetched>) {
+fn fetch_forever(address: IpAddr, send: &mpsc::Sender<(IpAddr, Fetched)>) {
     let agent: ureq::Agent = ureq::Agent::config_builder()
         .timeout_global(Some(TIMEOUT))
         .user_agent(concat!("chronymon/", env!("CARGO_PKG_VERSION")))
@@ -77,20 +82,20 @@ fn fetch_forever(address: IpAddr, send: &mpsc::Sender<Fetched>) {
         let wait = match get(&agent, &url).and_then(|body| parse(&body)) {
             Ok(scores) => {
                 if failing {
-                    eprintln!("chronymond: pool score: fetched again");
+                    eprintln!("chronymond: pool score of {address}: fetched again");
                     failing = false;
                 }
                 let monitors = get(&agent, &monitors_url)
                     .and_then(|body| parse_monitors(&body))
                     .ok();
-                if send.send(Fetched { scores, monitors }).is_err() {
+                if send.send((address, Fetched { scores, monitors })).is_err() {
                     return;
                 }
                 EVERY
             }
             Err(e) => {
                 if !failing {
-                    eprintln!("chronymond: pool score: {e}");
+                    eprintln!("chronymond: pool score of {address}: {e}");
                     failing = true;
                 }
                 RETRY

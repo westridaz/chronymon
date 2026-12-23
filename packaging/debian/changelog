@@ -1,3 +1,21 @@
+chronymon (1.9.0-1) unstable; urgency=medium
+
+  * NTP Pool scores for several addresses, a server in the pool by its
+    IPv4 and its IPv6 address: CHRONYMOND_POOL_ADDRESS takes a
+    comma-separated list, each address's score and monitors kept by
+    address (schema 18, the older one's kept under its address), a line
+    each on Health, a value each in the signal path, a label each in the
+    Prometheus metrics.
+  * A watched appliance's pool scores, on its Health page and its
+    signal path.
+  * CHRONYMOND_SOURCE_NAMES: the LAN's own servers by name in a watched
+    appliance's sources and signal path, the rest by address.
+  * No PTP in the signal path of an appliance without it, as the NTP250.
+  * An appliance's pages are titled by it and its model, not chronymon@.
+  * The signal path's "Your browser" is "Browser".
+
+ -- Fournine <westridaz@users.noreply.github.com>  Wed, 23 Dec 2026 22:30:00 +0100
+
 chronymon (1.8.2-1) unstable; urgency=medium
 
   * A watched appliance's GPS page has its signal path, drawn from its

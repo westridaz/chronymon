@@ -41,12 +41,13 @@ use crate::schema::LOG_TABLES;
 use crate::schema::LOG_TABLES_ASIDE;
 use crate::schema::LOG_TABLES_BACK;
 use crate::schema::META;
-use crate::schema::POOL_ADDRESS;
+use crate::schema::POOL_ADDRESSES;
 use crate::schema::PRUNED;
 use crate::schema::RECEIVER_PLACE;
 use crate::schema::REFCLOCK_LOCKS;
 use crate::schema::RETENTION_DAYS;
 use crate::schema::RefclockLock;
+use crate::schema::SOURCE_NAMES;
 use crate::schema::TABLES;
 use crate::schema::TEMPCOMP;
 use crate::schema::TEMPCOMP_FROM_FIRST;
@@ -60,6 +61,9 @@ use crate::schema::Trouble;
 use crate::schema::VERSION;
 use crate::schema::WATCHED_APPLIANCE;
 use crate::schema::WHOLE_LINES;
+use crate::schema::pool_aside;
+use crate::schema::pool_back;
+use crate::schema::pool_carried;
 use crate::schema::tempcomp_since_first;
 use crate::text;
 use crate::timestamp::to_stored;
@@ -452,6 +456,9 @@ impl Log {
         if inodes {
             transaction.execute_batch(LOG_FILE_ASIDE)?;
         }
+        if let Some(found) = found.filter(|found| pool_carried(*found)) {
+            transaction.execute_batch(&pool_aside(found))?;
+        }
         transaction.execute_batch(TABLES)?;
         if inodes {
             transaction.execute_batch(LOG_FILE_BACK)?;
@@ -468,6 +475,11 @@ impl Log {
         // Schema 12's client tables, made without `local`.
         if found == Some(HEALTH) {
             transaction.execute_batch(CLIENTS_LOCAL)?;
+        }
+        // The pool tables, by address from schema 18: set aside before
+        // `TABLES` makes them anew, then copied in.
+        if let Some(found) = found.filter(|found| pool_carried(*found)) {
+            transaction.execute_batch(&pool_back(found))?;
         }
         // Schema 15's `appliance`, made without its timing columns.
         if found == Some(APPLIANCES) {
@@ -775,6 +787,13 @@ impl Batch<'_> {
         Ok(())
     }
 
+    /// Record the names a watched appliance's sources are shown by,
+    /// each `(address, name)`.
+    pub fn source_names(&self, names: &[(String, String)]) -> Result<()> {
+        let joined: Vec<String> = names.iter().map(|(a, n)| format!("{a}={n}")).collect();
+        self.set_meta(SOURCE_NAMES, &joined.join(","))
+    }
+
     pub fn appliance(&self, at: Timestamp, a: &ApplianceStatus) -> Result<()> {
         self.connection.execute(
             "INSERT INTO appliance (at, name, error, model, version, uptime, status, stratum, leap,
@@ -921,15 +940,17 @@ impl Batch<'_> {
     }
 
     /// Record the NTP Pool's monitors in place of those recorded before.
-    pub fn pool_monitors(&self, monitors: &[PoolMonitor]) -> Result<()> {
-        self.connection.execute("DELETE FROM pool_monitor", [])?;
+    pub fn pool_monitors(&self, address: &str, monitors: &[PoolMonitor]) -> Result<()> {
+        self.connection
+            .execute("DELETE FROM pool_monitor WHERE address = ?1", [address])?;
         let mut insert = self.connection.prepare(
-            "INSERT OR REPLACE INTO pool_monitor (id, name, type, status, score, avg_rtt, at,
-                 offset, rtt)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+            "INSERT OR REPLACE INTO pool_monitor (address, id, name, type, status, score, avg_rtt,
+                 at, offset, rtt)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
         )?;
         for m in monitors {
             insert.execute(params![
+                address,
                 m.id,
                 m.name,
                 m.kind,
@@ -976,13 +997,20 @@ impl Batch<'_> {
 
     /// Record the NTP Pool's scores not already recorded, and the
     /// address they are of.
+    /// Record the addresses the NTP Pool knows this server by, whose
+    /// scores are fetched.
+    pub fn pool_addresses(&self, addresses: &[String]) -> Result<()> {
+        self.set_meta(POOL_ADDRESSES, &addresses.join(","))
+    }
+
     pub fn pool_scores(&self, address: &str, scores: &[PoolScore]) -> Result<()> {
-        self.set_meta(POOL_ADDRESS, address)?;
         let mut insert = self.connection.prepare(
-            "INSERT OR IGNORE INTO pool_score (at, score, step, offset) VALUES (?1, ?2, ?3, ?4)",
+            "INSERT OR IGNORE INTO pool_score (address, at, score, step, offset)
+             VALUES (?1, ?2, ?3, ?4, ?5)",
         )?;
         for score in scores {
             insert.execute(params![
+                address,
                 to_stored(score.at)?,
                 score.score,
                 score.step,
@@ -1471,6 +1499,7 @@ mod tests {
     use crate::schema::GNSS;
     use crate::schema::HEALTH;
     use crate::schema::POLL_INTERVAL;
+    use crate::schema::POOL_BY_ADDRESS;
     use crate::schema::PULSE_INDEX;
     use crate::schema::SERVER_STATS;
     use crate::schema::SKY;
@@ -1779,8 +1808,8 @@ mod tests {
         log.write(|batch| {
             batch.clients(Timestamp::UNIX_EPOCH, &counts, &top)?;
             batch.gnss_satellites(Timestamp::UNIX_EPOCH, "/dev/ttyAMA0", &[satellite])?;
-            batch.pool_monitors(std::slice::from_ref(&monitor))?;
-            batch.pool_monitors(&[monitor])
+            batch.pool_monitors("192.0.2.9", std::slice::from_ref(&monitor))?;
+            batch.pool_monitors("192.0.2.9", &[monitor])
         })
         .expect("written");
         let count = |table: &str| -> i64 {
@@ -1835,6 +1864,84 @@ mod tests {
         };
         // The journal is kept.
         assert_eq!((count("host_health"), count("event")), (2, 1));
+        let _ = std::fs::remove_dir_all(&directory);
+    }
+
+    #[test]
+    fn keeps_an_older_schemas_pool_scores_under_its_address() {
+        let directory =
+            std::env::temp_dir().join(format!("chronymon-log-v17-{}", std::process::id()));
+        std::fs::create_dir_all(&directory).expect("a directory");
+        let path = directory.join("test.sqlite");
+        let _ = std::fs::remove_file(&path);
+        {
+            let log = Log::open(&path).expect("created");
+            log.connection
+                .execute_batch(
+                    "DROP TABLE pool_score;
+                     DROP TABLE pool_monitor;
+                     CREATE TABLE pool_score (at INTEGER PRIMARY KEY, score REAL NOT NULL,
+                         step REAL NOT NULL, offset REAL) STRICT;
+                     CREATE TABLE pool_monitor (id INTEGER PRIMARY KEY, name TEXT NOT NULL,
+                         type TEXT NOT NULL, status TEXT NOT NULL, score REAL, avg_rtt REAL,
+                         at INTEGER, offset REAL, rtt REAL) STRICT;
+                     INSERT INTO pool_score VALUES (1800000000000000000, 19.5, 1.0, 0.001);
+                     INSERT INTO pool_score VALUES (1800000900000000000, 19.8, 1.0, NULL);
+                     INSERT INTO pool_monitor VALUES (7, 'nlams1', 'monitor', 'active', 20.0,
+                         5.1, NULL, NULL, NULL);
+                     INSERT INTO meta (key, value) VALUES ('pool_address', '2001:db8::10');
+                     UPDATE meta SET value = '17' WHERE key = 'schema_version';",
+                )
+                .expect("downgraded");
+        }
+        let mut log = Log::open(&path).expect("migrated");
+        assert_eq!(schema_version(&log), VERSION);
+        const { assert!(VERSION >= POOL_BY_ADDRESS) };
+        let kept: Vec<(String, f64)> = log
+            .connection
+            .prepare("SELECT address, score FROM pool_score ORDER BY at")
+            .expect("a statement")
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+            .expect("read")
+            .collect::<rusqlite::Result<_>>()
+            .expect("rows");
+        assert_eq!(
+            kept,
+            [
+                ("2001:db8::10".to_owned(), 19.5),
+                ("2001:db8::10".to_owned(), 19.8)
+            ]
+        );
+        let monitor: String = log
+            .connection
+            .query_row("SELECT address FROM pool_monitor WHERE id = 7", [], |row| {
+                row.get(0)
+            })
+            .expect("read");
+        assert_eq!(monitor, "2001:db8::10");
+        // Two addresses' scores at the same time, as an appliance's IPv4
+        // and IPv6 have.
+        let at = Timestamp::from_second(1_800_001_800).expect("a time");
+        let score = |s: f64| PoolScore {
+            at,
+            score: s,
+            step: 1.0,
+            offset: None,
+        };
+        log.write(|batch| {
+            batch.pool_scores("192.0.2.11", &[score(20.0)])?;
+            batch.pool_scores("2001:db8::11", &[score(18.0)])
+        })
+        .expect("written");
+        let at_once: i64 = log
+            .connection
+            .query_row(
+                "SELECT COUNT(*) FROM pool_score WHERE at = ?1",
+                [to_stored(at).expect("stored")],
+                |row| row.get(0),
+            )
+            .expect("read");
+        assert_eq!(at_once, 2);
         let _ = std::fs::remove_dir_all(&directory);
     }
 

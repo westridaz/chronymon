@@ -50,10 +50,12 @@ use crate::schema::CHRONY_CONFIG_ERROR;
 use crate::schema::COMMIT_INTERVAL;
 use crate::schema::GEOIP_DATABASE;
 use crate::schema::POOL_ADDRESS;
+use crate::schema::POOL_ADDRESSES;
 use crate::schema::RECEIVER_PLACE;
 use crate::schema::REFCLOCK_LOCKS;
 use crate::schema::RETENTION_DAYS;
 use crate::schema::RefclockLock;
+use crate::schema::SOURCE_NAMES;
 use crate::schema::TEMPCOMP;
 use crate::schema::TEMPCOMP_SINCE;
 use crate::schema::TROUBLES;
@@ -993,6 +995,8 @@ pub struct SatelliteRow {
 /// One of the NTP Pool's monitors, from `pool_monitor`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PoolMonitorRow {
+    /// The address the pool knows the server by.
+    pub address: String,
     pub id: i64,
     pub name: String,
     pub kind: String,
@@ -1074,8 +1078,10 @@ pub struct SkyPoint {
 }
 
 /// One row of `pool_score`.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct PoolScoreRow {
+    /// The address the pool knows the server by.
+    pub address: String,
     /// Unix nanoseconds, the pool's time.
     pub at: i64,
     pub score: f64,
@@ -1114,7 +1120,7 @@ fn client_counts_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<ClientCountsRo
     })
 }
 
-const POOL_SCORE: &str = "at, score, step, offset";
+const POOL_SCORE: &str = "at, score, step, offset, address";
 
 fn pool_score_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<PoolScoreRow> {
     Ok(PoolScoreRow {
@@ -1122,6 +1128,7 @@ fn pool_score_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<PoolScoreRow> {
         score: row.get(1)?,
         step: row.get(2)?,
         offset: row.get(3)?,
+        address: row.get(4)?,
     })
 }
 
@@ -2588,8 +2595,8 @@ impl Reader {
             return Ok(Vec::new());
         }
         let mut statement = self.connection.prepare(
-            "SELECT id, name, type, status, score, avg_rtt, at, offset, rtt FROM pool_monitor
-             ORDER BY type DESC, status, score DESC, name",
+            "SELECT id, name, type, status, score, avg_rtt, at, offset, rtt, address
+             FROM pool_monitor ORDER BY address, type DESC, status, score DESC, name",
         )?;
         Ok(statement
             .query_map([], |row| {
@@ -2603,6 +2610,7 @@ impl Reader {
                     at: row.get(6)?,
                     offset: row.get(7)?,
                     rtt: row.get(8)?,
+                    address: row.get(9)?,
                 })
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?)
@@ -2758,6 +2766,19 @@ impl Reader {
             .collect::<rusqlite::Result<Vec<_>>>()?)
     }
 
+    /// The names a watched appliance's sources are shown by, each
+    /// `(address, name)`, as chronymond was last told.
+    pub fn source_names(&self) -> Result<Vec<(String, String)>> {
+        Ok(self
+            .meta(SOURCE_NAMES)?
+            .unwrap_or_default()
+            .split(',')
+            .filter_map(|pair| pair.split_once('='))
+            .map(|(a, n)| (a.trim().to_owned(), n.trim().to_owned()))
+            .filter(|(a, n)| !a.is_empty() && !n.is_empty())
+            .collect())
+    }
+
     /// The appliance this database watches alone, in place of chronyd,
     /// if any.
     pub fn watched_appliance(&self) -> Result<Option<String>> {
@@ -2839,16 +2860,40 @@ impl Reader {
         self.rows_between("pool_score", POOL_SCORE, (from, to), false, pool_score_row)
     }
 
-    /// The NTP Pool's latest score.
-    pub fn latest_pool_score(&self) -> Result<Option<PoolScoreRow>> {
-        self.newest("pool_score", POOL_SCORE, pool_score_row)
+    /// The NTP Pool's latest score of each address, by address.
+    pub fn latest_pool_scores(&self) -> Result<Vec<PoolScoreRow>> {
+        if !self.has_table("pool_score")? {
+            return Ok(Vec::new());
+        }
+        let mut statement = self.connection.prepare(&format!(
+            "SELECT {POOL_SCORE} FROM pool_score p
+             WHERE at = (SELECT max(at) FROM pool_score q WHERE q.address = p.address)
+             ORDER BY address"
+        ))?;
+        Ok(statement
+            .query_map([], pool_score_row)?
+            .collect::<rusqlite::Result<Vec<_>>>()?)
     }
 
-    /// The address the NTP Pool's scores are of, if asked for.
-    pub fn pool_address(&self) -> Result<Option<String>> {
-        Ok(self
-            .meta(POOL_ADDRESS)?
-            .filter(|address| !address.is_empty()))
+    /// The addresses the NTP Pool's scores are of, as chronymond was last
+    /// told, an older database's one, or those it holds scores of.
+    pub fn pool_addresses(&self) -> Result<Vec<String>> {
+        let told = self
+            .meta(POOL_ADDRESSES)?
+            .or(self.meta(POOL_ADDRESS)?)
+            .unwrap_or_default();
+        let mut addresses: Vec<String> = told
+            .split(',')
+            .map(str::trim)
+            .filter(|a| !a.is_empty())
+            .map(str::to_owned)
+            .collect();
+        for latest in self.latest_pool_scores()? {
+            if !latest.address.is_empty() && !addresses.contains(&latest.address) {
+                addresses.push(latest.address);
+            }
+        }
+        Ok(addresses)
     }
 
     /// chronyd's latest server counters, if any were recorded.

@@ -249,7 +249,7 @@ async function signalPath(signal, gnss) {
   const [listed, traffic, health, clients, overlay] = await Promise.all([
     watched ? ask(`/api/appliance_sources?from=${since}`, signal, HISTORY_TIMEOUT) : ask("/api/sources", signal),
     ask(`/api/traffic?from=${since}`, signal, HISTORY_TIMEOUT),
-    watched ? { pool: {} } : ask(`/api/health?from=${since}`, signal, HISTORY_TIMEOUT),
+    ask(`/api/health?from=${since}`, signal, HISTORY_TIMEOUT),
     ask(`/api/clients?from=${since}`, signal, HISTORY_TIMEOUT),
     watched
       ? null
@@ -264,9 +264,12 @@ async function signalPath(signal, gnss) {
   const live = sources.filter((s) => !s.removed);
   const refclocks = live.filter((s) => s.mode === "refclock");
   const servers = live.filter((s) => s.mode !== "refclock");
-  // The servers shown: the selected first, then the reachable.
+  // The servers shown: the selected first, then the reachable, then
+  // those given a name, as an appliance's LAN servers are.
+  const named = (s) => s.name !== s.address;
   const shownServers = [...servers]
-    .sort((a, b) => isSelected(b) - isSelected(a) || reaches(b) - reaches(a) || a.name.localeCompare(b.name))
+    .sort((a, b) => isSelected(b) - isSelected(a) || reaches(b) - reaches(a) || named(b) - named(a) ||
+      a.name.localeCompare(b.name))
     .slice(0, MOST_SERVERS);
   const hiddenServers = servers.length - shownServers.length;
   const up = status.status?.state === "up";
@@ -369,26 +372,36 @@ async function signalPath(signal, gnss) {
   const last = rates.findLastIndex((v) => v != null);
   const rate = last < 0 ? null : rates[last];
   const rateAge = last < 0 ? null : Date.now() / 1000 - traffic.t[last];
-  const pool = health.pool?.latest?.score;
+  // Each address the pool knows the server by, with a score.
+  const pools = (health.pools ?? []).filter((p) => p.latest);
+  const pool = pools.length ? Math.min(...pools.map((p) => p.latest.score)) : null;
+  const poolOutput = {
+    id: "pool", title: "NTP Pool",
+    value: !pools.length ? "--" : pools.map((p) => p.latest.score.toFixed(1)).join(" / "),
+    lines: !pools.length ? ["no score"]
+      : [pools.length > 1 ? `scores · ${pools.map((p) => (p.address.includes(":") ? "IPv6" : "IPv4")).join(" / ")}` : "score",
+        pool >= POOL_IN ? "in the pool" : "out of the pool"],
+    on: pool != null && pool >= POOL_IN, tone: pool == null ? "off" : pool >= POOL_IN ? "ok" : "warn",
+    detail: [...pools.map((p) => [p.address, p.latest.score.toFixed(2)]), ["in rotation from", `${POOL_IN}`]],
+  };
   const latest = clients.latest;
   const outputs = [
     { id: "ntp", title: "NTP server", value: rate == null ? "--" : `${rate.toFixed(1)}`, lines: ["requests / s" + (rateAge > CLIENTS_FRESH ? `, ${age(rateAge)} ago` : "")],
       on: rate != null && rate > 0,
       detail: [["requests / s", rate == null ? "--" : rate.toFixed(1)], [`received, since ${watched ? "counted" : "chronyd started"}`, whole(traffic.latest?.received)],
         ["sent", whole(traffic.latest?.sent)], ["dropped", whole(traffic.latest?.dropped)], ["interleaved", whole(traffic.latest?.interleaved)]] },
-    // An appliance's pool score is not read; its PTP is.
-    watched
-      ? { id: "ptp", title: "PTP", value: a?.ptp_state ?? "--", lines: [a?.ptp_state ? "port state" : "not reported"],
-        on: a?.ptp_state === "MASTER", tone: a?.ptp_state ? (a.ptp_state === "MASTER" ? "ok" : "warn") : "off",
-        detail: [["port state", a?.ptp_state ?? "--"]] }
-      : { id: "pool", title: "NTP Pool", value: pool == null ? "--" : pool.toFixed(1), lines: [pool == null ? "no score" : pool >= POOL_IN ? "score · in the pool" : "score · out of the pool"],
-        on: pool != null && pool >= POOL_IN, tone: pool == null ? "off" : pool >= POOL_IN ? "ok" : "warn",
-        detail: [["score", pool == null ? "--" : pool.toFixed(2)], ["in rotation from", `${POOL_IN}`]] },
+    // An appliance's pool box only if it is in the pool, and its PTP
+    // only if it reports one: the NTP250 has none.
+    ...(!watched || pools.length ? [poolOutput] : []),
+    ...(watched && a?.ptp_state
+      ? [{ id: "ptp", title: "PTP", value: a.ptp_state, lines: ["port state"], on: a.ptp_state === "MASTER",
+        tone: a.ptp_state === "MASTER" ? "ok" : "warn", detail: [["port state", a.ptp_state]] }]
+      : []),
     { id: "clients", title: "Clients", value: latest ? whole(latest.active) : "--",
       lines: [clients.countries?.length ? `active · ${clients.countries.length} countries` : "active"], on: !!latest?.active,
       detail: latest ? [["clients", whole(latest.clients)], ["active", whole(latest.active)], ["IPv4 / IPv6", `${whole(latest.ipv4)} / ${whole(latest.ipv6)}`],
         ["on the LAN", whole(latest.local)], ...(clients.countries ?? []).slice(0, 5).map((c) => [countryNameOf(c.country), whole(c.clients)])] : [] },
-    { id: "browser", title: "Your browser", value: browserTrip == null ? "--" : `${browserTrip.toFixed(1)} ms`,
+    { id: "browser", title: "Browser", value: browserTrip == null ? "--" : `${browserTrip.toFixed(1)} ms`,
       lines: ["round trip", browserOffset == null ? "" : `clock ${clockWords(browserOffset, browserTrip)}`].filter(Boolean),
       on: true, tone: browserOffset != null && Math.abs(browserOffset) > BROWSER_CLOCK_OFF ? "warn" : "ok",
       detail: [["round trip to the server", browserTrip == null ? "--" : `${browserTrip.toFixed(1)} ms`],
@@ -455,7 +468,7 @@ function asChrony(status, listed) {
   const kept = (listed.latest ?? []).filter((s) => s.kind !== "p" && s.refid !== ".LOCL.");
   const sources = kept.map((s, id) => ({
     id,
-    name: s.remote,
+    name: s.label ?? s.remote,
     address: s.remote,
     mode: s.kind === "l" ? "refclock" : "server",
     removed: false,

@@ -1886,7 +1886,9 @@ test("Hosts: ntp: half an hour since the last update, the server only missing po
 
 test("Appliance: its own Live page, its header, and only the pages it fills", async ({ page }) => {
   await page.goto(`${APPLIANCE_HOST}/`);
-  await expect(page).toHaveTitle(/chronymon@ntp1/);
+  // The appliance and its model, not chronymon's own name, as it runs
+  // no chrony.
+  await expect(page).toHaveTitle(/^ntp1 \(NTP390\)/);
   await expect(page.locator("#status")).toContainText("NTP390");
   await expect(page.locator("#status")).toContainText("XO discipline");
   const shown = page.locator("nav.nav a:not([hidden])");
@@ -1927,10 +1929,15 @@ test("Appliance: GPS from its sky, and its signal path from its peer table", asy
   await expect(path.locator("#path-src-1 .path-serving")).toBeVisible();
   await expect(path.locator("#path-src-2 .path-serving")).toBeVisible();
   await expect(path.locator("#path-servers .path-row")).toHaveCount(5);
+  await expect(path.locator("#path-servers .path-row .n").first()).toHaveText("ntp");
+  await expect(path.locator("#path-servers")).not.toContainText("192.0.2.10");
+  await expect(path.locator("#path-browser")).toContainText("Browser");
   await expect(path).not.toContainText("ntppool.time.nl");
   await expect(path.locator("#path-clock")).toContainText("ntp1");
   await expect(path.locator("#path-ptp")).toContainText("MASTER");
-  await expect(path.locator("#path-pool")).toHaveCount(0);
+  // Its pool scores, its IPv4's and its IPv6's.
+  await expect(path.locator("#path-pool")).toContainText(/19\.\d \/ 19\.\d/);
+  await expect(path.locator("#path-pool")).toContainText("IPv4 / IPv6");
   await expect(page.locator("#path-summary")).toContainText("Serving GPS");
 });
 
@@ -1947,7 +1954,6 @@ test("Appliance: Health is the appliance's temperatures, CPU and memory", async 
   await expect(page.locator("#tiles")).toContainText("oscillator temperature");
   await expect(page.locator("#temperature-chart")).toContainText("SoC");
   await expect(page.locator("#network-panel")).toBeHidden();
-  await expect(page.locator("#pool-panel")).toBeHidden();
 });
 
 test("Appliance: its sources, as its peer table, and their offsets and jitter", async ({ page }) => {
@@ -1961,6 +1967,11 @@ test("Appliance: its sources, as its peer table, and their offsets and jitter", 
   await expect(rows.nth(0)).toContainText("falseticker");
   await expect(rows.nth(5)).toContainText("discarded");
   await expect(rows.nth(3)).toContainText("377");
+  // The LAN's own servers by the names they were given, the address on
+  // hover; the rest by address.
+  await expect(rows.nth(3).locator("td").nth(1)).toHaveText("ntp");
+  await expect(rows.nth(3).locator("td").nth(1)).toHaveAttribute("title", "192.0.2.10");
+  await expect(rows.nth(7).locator("td").nth(1)).toHaveText("198.51.100.154");
   for (const chart of ["pps-chart", "servers-chart", "jitter-chart", "gpsd-chart"]) {
     await expect(page.locator(`#${chart} .uplot`)).toHaveCount(1);
   }
@@ -1985,4 +1996,33 @@ test("Appliance: a model without a timing processor's figures shows no empty Tim
   await expect(page.locator("#pps-chart")).toBeHidden();
   await expect(page.locator("#discipline-chart")).toBeHidden();
   await expect(page.locator("#jitter-chart .uplot")).toHaveCount(1);
+});
+
+test("Appliance: Health has its pool score for each address the pool knows it by", async ({ page }) => {
+  await page.goto(`${APPLIANCE_HOST}/health`);
+  await expect(page.locator("#pool-panel")).toBeVisible();
+  await expect(page.locator("#tiles")).toContainText("NTP Pool score, 192.0.2.11");
+  await expect(page.locator("#tiles")).toContainText("NTP Pool score, 2001:db8:614a:5::11");
+  await expect(page.locator("#pool-chart")).toContainText("192.0.2.11");
+  await expect(page.locator("#pool-chart")).toContainText("2001:db8:614a:5::11");
+});
+
+test("Appliance: a model without PTP has no PTP in its signal path", async ({ page }) => {
+  await page.route("**/api/status", async (route) => {
+    const response = await route.fetch();
+    const status = await response.json();
+    status.appliance.ptp_state = null;
+    return route.fulfill({ response, json: status });
+  });
+  await page.goto(`${APPLIANCE_HOST}/gps`);
+  await expect(page.locator("#path-clock")).toBeVisible();
+  await expect(page.locator("#path-ptp")).toHaveCount(0);
+  await expect(page.locator("#path-pool")).toBeVisible();
+});
+
+test("Metrics: a pool score for each address, labeled by it", async ({ request }) => {
+  const text = await (await request.get(`${APPLIANCE_HOST}/metrics`)).text();
+  expect(text).toMatch(/^ntppool_score\{address="192\.0\.2\.11"\} /m);
+  expect(text).toMatch(/^ntppool_score\{address="2001:db8:614a:5::11"\} /m);
+  expect(text.match(/^# TYPE ntppool_score gauge$/gm)).toHaveLength(1);
 });

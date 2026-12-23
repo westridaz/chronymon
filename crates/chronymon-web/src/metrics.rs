@@ -6,6 +6,7 @@ use std::fmt::Write as _;
 use std::path::Path;
 
 use anyhow::Result;
+use chronymon_log::reader::PoolMonitorRow;
 use chronymon_log::reader::Reader;
 use chronymon_log::reader::Values;
 use serde_json::Value;
@@ -471,49 +472,63 @@ fn metrics_of(reader: &Reader) -> Result<String> {
         }
     }
 
-    if let Some(score) = reader.latest_pool_score()? {
-        let address = reader.pool_address()?.unwrap_or_default();
+    // Each metric's samples together, an address each, as the format
+    // asks.
+    let scores = reader.latest_pool_scores()?;
+    for score in &scores {
         m.sample(
             "ntppool_score",
             "gauge",
-            "The NTP Pool's score of this server.",
-            &[("address", &address)],
+            "The NTP Pool's score of this server, by the address it knows it by.",
+            &[("address", &score.address)],
             score.score,
         );
+    }
+    for score in &scores {
         m.sample(
             "ntppool_score_timestamp_seconds",
             "gauge",
             "When the NTP Pool scored it, unix seconds.",
-            &[("address", &address)],
+            &[("address", &score.address)],
             seconds(score.at),
         );
-        for monitor in reader
-            .pool_monitors()?
-            .into_iter()
-            .filter(|m| m.kind == "monitor")
-        {
-            let labels = [
-                ("monitor", monitor.name.as_str()),
-                ("status", monitor.status.as_str()),
-            ];
-            if let Some(score) = monitor.score {
-                m.sample(
-                    "ntppool_monitor_score",
-                    "gauge",
-                    "Each NTP Pool monitor's score of this server.",
-                    &labels,
-                    score,
-                );
-            }
-            if let Some(offset) = monitor.offset {
-                m.sample(
-                    "ntppool_monitor_offset_seconds",
-                    "gauge",
-                    "The offset each monitor last measured.",
-                    &labels,
-                    offset,
-                );
-            }
+    }
+    let monitors: Vec<PoolMonitorRow> = reader
+        .pool_monitors()?
+        .into_iter()
+        .filter(|m| m.kind == "monitor")
+        .collect();
+    let labels = |monitor: &PoolMonitorRow| {
+        [
+            ("address", monitor.address.clone()),
+            ("monitor", monitor.name.clone()),
+            ("status", monitor.status.clone()),
+        ]
+    };
+    for monitor in &monitors {
+        if let Some(score) = monitor.score {
+            let owned = labels(monitor);
+            let labels: Vec<(&str, &str)> = owned.iter().map(|(k, v)| (*k, v.as_str())).collect();
+            m.sample(
+                "ntppool_monitor_score",
+                "gauge",
+                "Each NTP Pool monitor's score of this server.",
+                &labels,
+                score,
+            );
+        }
+    }
+    for monitor in &monitors {
+        if let Some(offset) = monitor.offset {
+            let owned = labels(monitor);
+            let labels: Vec<(&str, &str)> = owned.iter().map(|(k, v)| (*k, v.as_str())).collect();
+            m.sample(
+                "ntppool_monitor_offset_seconds",
+                "gauge",
+                "The offset each monitor last measured.",
+                &labels,
+                offset,
+            );
         }
     }
     Ok(m.text)

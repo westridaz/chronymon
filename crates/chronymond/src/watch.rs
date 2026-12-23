@@ -87,6 +87,11 @@ pub(crate) struct Options {
     /// Between reads of the client list; zero reads it never.
     pub(crate) clients_every: Duration,
     pub(crate) retention_days: u64,
+    /// The addresses the NTP Pool knows the appliance by, for its
+    /// scores.
+    pub(crate) pool: Vec<IpAddr>,
+    /// Names to show its sources by, each `(address, name)`.
+    pub(crate) source_names: Vec<(String, String)>,
 }
 
 /// Watch `appliance` until a signal.
@@ -124,6 +129,7 @@ pub(crate) fn run(appliance: &Appliance, options: &Options) -> Result<()> {
             geoip,
         )?)
     };
+    let pool = crate::start_pool(&options.pool)?;
     let (stop, stopped) = mpsc::channel();
     let mut signals = Signals::new([SIGTERM, SIGINT]).context("watching for signals")?;
     thread::Builder::new()
@@ -139,6 +145,10 @@ pub(crate) fn run(appliance: &Appliance, options: &Options) -> Result<()> {
         .context("starting the signal thread")?;
     log.write(|batch| {
         batch.watched_appliance(&appliance.name)?;
+        batch.source_names(&options.source_names)?;
+        if !options.pool.is_empty() {
+            batch.pool_addresses(&crate::pool_names(&options.pool))?;
+        }
         batch.poll_interval(Timestamp::now(), EVERY.as_secs_f64())
     })?;
     let agent: ureq::Agent = ureq::Agent::config_builder()
@@ -168,6 +178,9 @@ pub(crate) fn run(appliance: &Appliance, options: &Options) -> Result<()> {
             }
             if let Some(count) = &counted {
                 count.record(batch, at)?;
+            }
+            if let Some(pool) = &pool {
+                pool.poll(batch)?;
             }
             Ok::<_, chronymon_log::error::Error>(())
         })?;

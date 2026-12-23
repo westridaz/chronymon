@@ -90,7 +90,8 @@ It serves ntp1's dashboard on port 7123, ntp2's on 8123 and ntp3's on
    replaces them.  New settings appear in those copies.
 
 3. For an NTP Pool server, set `CHRONYMOND_POOL_ADDRESS` to the
-   address the pool knows it by, to chart its pool score
+   addresses the pool knows it by, comma-separated, to chart each one's
+   pool score
    ([Health](docs/how-it-works.md#health)).
 
 The charts are at `http://localhost:8323/`; Prometheus metrics at

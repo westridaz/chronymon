@@ -448,7 +448,10 @@ Journal, Distribution, Kiosk.
   `ntpdata` only on its local socket, and the host's health and PPS
   are local too.  Its sources come from its NTP Details page, `ntpq -p`
   as HTML, for want of any other way: the table parsed, wrapped rows
-  and all, into `appliance_source` (schema 17).
+  and all, into `appliance_source` (schema 17).  The pool's scores and
+  monitors are by address (schema 18), for a server in the pool by
+  both its IPv4 and its IPv6 address; an older database's are kept
+  under the address it was told.
 - Raw rows forever, every `selection` row included.  No alerting.
 - Separate daemon and web binaries; web served directly on
   127.0.0.1:8323, read-only, no authentication.

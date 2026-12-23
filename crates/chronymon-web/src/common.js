@@ -295,9 +295,13 @@ let lastStatus = null;
 const PAGE_TITLE = document.title;
 
 // `chronymon@host`, the program and whose clock it shows, in place of
-// the title's leading `chronymon`.
-function titled(host) {
-  const title = host ? PAGE_TITLE.replace(/^chronymon/, `chronymon@${host}`) : PAGE_TITLE;
+// the title's leading `chronymon`; for an appliance watched alone, which
+// runs no chrony, the appliance and its model.
+function titled(host, appliance) {
+  const named = appliance
+    ? `${host}${appliance.model ? ` (${appliance.model})` : ""}`
+    : host ? `chronymon@${host}` : "chronymon";
+  const title = PAGE_TITLE.replace(/^chronymon/, named);
   if (document.title !== title) document.title = title;
 }
 
@@ -309,7 +313,7 @@ async function tick() {
     lastStatus = s;
     servedFrom(s);
     if (s.watched) watchedNav();
-    titled(s.host);
+    titled(s.host, s.watched ? s.appliance ?? {} : null);
     if (s.error) {
       paintLost("no data", s.error);
       linkIs(false);

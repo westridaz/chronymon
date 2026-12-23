@@ -92,18 +92,25 @@ function bits(bytesPerSecond) {
 }
 const lastOf = (values) => [...values].reverse().find((v) => v != null) ?? null;
 
+// A tile per address the NTP Pool knows the server by: its latest score.
+function poolTiles(d) {
+  const pools = d.pools ?? [];
+  if (!pools.length) return [{ k: "NTP Pool score", v: "--", hint: "set CHRONYMOND_POOL_ADDRESS to record it" }];
+  return pools.map((p) => p.latest
+    ? {
+        k: `NTP Pool score${pools.length > 1 ? `, ${p.address}` : ""}, ${age(Math.max(0, Date.now() / 1000 - p.latest.at))} ago`,
+        v: p.latest.score.toFixed(1),
+        tone: p.latest.score < POOL_IN ? "warn" : "",
+        hint: `www.ntppool.org/scores/${p.address}`,
+        wide: pools.length > 1,
+      }
+    : { k: `NTP Pool score, ${p.address}`, v: "--", hint: "not fetched yet: every 15 minutes", wide: pools.length > 1 });
+}
+
 function tiles(d) {
   const l = d.latest;
-  const pool = d.pool.latest;
   return [
-    pool
-      ? {
-          k: `NTP Pool score, ${age(Math.max(0, Date.now() / 1000 - pool.at))} ago`,
-          v: pool.score.toFixed(1),
-          tone: pool.score < POOL_IN ? "warn" : "",
-          hint: d.pool.address ? `www.ntppool.org/scores/${d.pool.address}` : "",
-        }
-      : { k: "NTP Pool score", v: "--", hint: "set CHRONYMOND_POOL_ADDRESS to record it" },
+    ...poolTiles(d),
     { k: "at stratum 1, this range", v: percentPrecise(d.availability.stratum1), hint: "of the time with chronyd's tracking recorded" },
     { k: "synchronized, this range", v: percentPrecise(d.availability.synchronized) },
     { k: "CPU temperature", v: celsius(l?.cpu_temperature) },
@@ -116,14 +123,19 @@ function tiles(d) {
 
 const percentPrecise = (v) => (v == null ? "--" : `${(100 * v).toFixed(v > 0.999 ? 3 : 2)}%`);
 
-function poolMonitors(p) {
+// Each address's monitors, a table each, headed by the address when
+// there is more than one.
+const poolMonitorTables = (pools) =>
+  pools.map((p) => poolMonitors(p, pools.length > 1 ? p.address : "")).join("");
+
+function poolMonitors(p, address = "") {
   const monitors = p.monitors.filter((m) => m.type === "monitor");
   if (!monitors.length) return "";
   const rows = monitors
     .map((m) => `<tr><td>${esc(m.name)}</td><td>${esc(m.status)}</td><td>${m.score == null ? "--" : m.score.toFixed(1)}</td>` +
       `<td>${m.offset == null ? "--" : esc(seconds(m.offset, true))}</td><td>${m.avg_rtt == null ? "--" : m.avg_rtt.toFixed(1) + " ms"}</td></tr>`)
     .join("");
-  return `<h2 style="margin-top: 14px">Pool monitors</h2><table class="numbers"><thead><tr><th>Monitor</th><th>Status</th>` +
+  return `<h2 style="margin-top: 14px">Pool monitors${address ? `, ${esc(address)}` : ""}</h2><table class="numbers"><thead><tr><th>Monitor</th><th>Status</th>` +
     `<th>Score</th><th>Offset</th><th>Round trip</th></tr></thead><tbody>${rows}</tbody></table>`;
 }
 
@@ -146,6 +158,37 @@ function database(db) {
   ].map(statTile).join("");
 }
 
+// The pool's scores, a line an address, on one time axis: each address
+// scored at its own times.
+function poolChart(pools, bounds) {
+  const scored = pools.filter((p) => p.t.length > 1);
+  if (!scored.length || !haveUplot) return;
+  const times = [...new Set(scored.flatMap((p) => p.t))].sort((a, b) => a - b);
+  const data = scored.map((p) => {
+    const at = new Map(p.t.map((t, i) => [t, p.score[i]]));
+    return times.map((t) => at.get(t) ?? null);
+  });
+  charts.push(rangeChart($("pool-chart"), {
+    title: scored.length > 1 ? "NTP Pool score" : `NTP Pool score, ${scored[0].address}`,
+    series: scored.map((p, i) => ({ label: p.address, stroke: SOURCE_COLORS[i], width: 2, spanGaps: true, value: (u, v) => fixedTo(1)(v) })),
+    data: [times, ...data],
+    height: CHART_HEIGHT,
+    bounds,
+    // Scores sit near 20, a few tenths apart.
+    format: fixedTo(1),
+    zero: false,
+  }));
+}
+
+// What the pool panel says when it has no chart.
+function poolNote(pools) {
+  if (!pools.length) {
+    return "Set CHRONYMOND_POOL_ADDRESS (in /etc/default/chronymond, or a container's environment) to the addresses " +
+      "the pool knows this server by, comma-separated.";
+  }
+  return pools.some((p) => p.t.length) ? "" : "no scores in this range yet: chronymond fetches them every 15 minutes";
+}
+
 // A watched appliance's health: its own temperatures, CPU and memory,
 // from its reads, in place of this host's.
 function watchedTiles(a, d) {
@@ -153,6 +196,7 @@ function watchedTiles(a, d) {
   const reads = s.stratum.filter((v) => v != null);
   const atOne = reads.length ? reads.filter((v) => v === 1).length / reads.length : null;
   return [
+    ...((d.pools ?? []).length ? poolTiles(d) : []),
     { k: "at stratum 1, this range", v: percentPrecise(atOne), hint: "of the appliance's reads in the range" },
     { k: "SoC temperature", v: celsius(a.temperature) },
     { k: "board temperature", v: celsius(a.board_temperature) },
@@ -165,7 +209,12 @@ function watchedTiles(a, d) {
 
 function drawWatched(a, d) {
   $("tiles").innerHTML = watchedTiles(a, d);
-  $("pool-panel").hidden = true;
+  // Its pool scores, if it is in the pool.
+  const pools = d.pools ?? [];
+  $("pool-panel").hidden = !pools.length;
+  $("pool-note").textContent = poolNote(pools);
+  $("pool-monitors").innerHTML = poolMonitorTables(pools);
+  poolChart(pools, d);
   $("network-panel").hidden = true;
   if (!haveUplot) return;
   const s = a.series;
@@ -199,32 +248,20 @@ async function load(signal) {
     charts = [];
     for (const id of ["pool-chart", "temperature-chart", "load-chart", "network-chart", "memory-chart"]) $(id).innerHTML = "";
     $("database").innerHTML = database(d.database);
-    drawWatched(appliance, { from: watched.from, to: watched.to });
+    drawWatched(appliance, { from: watched.from, to: watched.to, pools: d.pools });
     return;
   }
   for (const c of charts) c.destroy();
   charts = [];
   $("tiles").innerHTML = tiles(d);
-  $("pool-monitors").innerHTML = poolMonitors(d.pool);
+  $("pool-monitors").innerHTML = poolMonitorTables(d.pools ?? []);
   $("database").innerHTML = database(d.database);
   for (const id of ["pool-chart", "temperature-chart", "load-chart", "network-chart", "memory-chart"]) $(id).innerHTML = "";
-  $("pool-note").textContent = d.pool.address
-    ? (d.pool.t.length ? "" : "no scores in this range yet: chronymond fetches them every 15 minutes")
-    : "Set CHRONYMOND_POOL_ADDRESS in /etc/default/chronymond to the address the pool knows this server by.";
+  $("pool-note").textContent = poolNote(d.pools ?? []);
   if (!haveUplot) return;
   const x = d.t.map((t) => t + d.width / 2);
   const bucket = bucketWords(d.width);
-  if (d.pool.t.length > 1) {
-    charts.push(rangeChart($("pool-chart"), {
-      title: `NTP Pool score${d.pool.address ? `, ${d.pool.address}` : ""}`,
-      series: [{ label: "score", stroke: TRACE, width: 2, value: (u, v) => fixedTo(1)(v) }],
-      data: [d.pool.t, d.pool.score],
-      height: CHART_HEIGHT,
-      bounds: d,
-      format: fixedTo(0),
-      zero: false,
-    }));
-  }
+  poolChart(d.pools ?? [], d);
   const chart = (id, title, series, data, format, zero = true) =>
     charts.push(rangeChart($(id), { title, series, data: [x, ...data], height: CHART_HEIGHT, bounds: d, format, zero }));
   chart("temperature-chart", `CPU temperature, ${bucket} buckets`,

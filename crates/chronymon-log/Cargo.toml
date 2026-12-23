@@ -9,8 +9,8 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
-chronymon = { version = "1.8.2", path = "../chronymon" }
-chronymon-control = { version = "1.8.2", path = "../chronymon-control" }
+chronymon = { version = "1.9.0", path = "../chronymon" }
+chronymon-control = { version = "1.9.0", path = "../chronymon-control" }
 jiff = "1"
 rusqlite = { version = "0.44.0", features = ["bundled"] }
 thiserror = "2.0.21"

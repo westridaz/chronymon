@@ -6,6 +6,7 @@
 use crate::viewer::masked;
 use chronymon_log::reader::ApplianceRow;
 use chronymon_log::reader::ApplianceSourceRow;
+use chronymon_log::reader::PoolScoreRow;
 use std::path::Path;
 
 use anyhow::Result;
@@ -144,24 +145,40 @@ fn health_of(reader: &Reader, from: f64, to: f64) -> Result<Value> {
             "memory_used": memory_used(&r),
         })
     });
-    let scores = thinned(&reader.pool_scores(from, to)?);
     let size = reader.database_size()?;
-    let pool = json!({
-        "address": reader.pool_address()?,
-        "latest": reader.latest_pool_score()?.map(|s| json!({ "at": seconds(s.at), "score": s.score })),
-        "monitors": reader.pool_monitors()?.into_iter().map(|m| json!({
-            "name": m.name,
-            "type": m.kind,
-            "status": m.status,
-            "score": m.score,
-            "avg_rtt": m.avg_rtt,
-            "at": m.at.map(seconds),
-            "offset": m.offset,
-            "rtt": m.rtt,
-        })).collect::<Vec<_>>(),
-        "t": scores.iter().map(|s| seconds(s.at)).collect::<Vec<_>>(),
-        "score": scores.iter().map(|s| s.score).collect::<Vec<_>>(),
-    });
+    let scores = reader.pool_scores(from, to)?;
+    let latest_scores = reader.latest_pool_scores()?;
+    let monitors = reader.pool_monitors()?;
+    // A pool entry for each address the NTP Pool knows the server by.
+    let pools: Vec<Value> = reader
+        .pool_addresses()?
+        .into_iter()
+        .map(|address| {
+            let mine: Vec<&PoolScoreRow> = scores.iter().filter(|s| s.address == address).collect();
+            let mine = thinned(&mine);
+            json!({
+                "address": address,
+                "latest": latest_scores.iter().find(|s| s.address == address)
+                    .map(|s| json!({ "at": seconds(s.at), "score": s.score })),
+                "monitors": monitors.iter().filter(|m| m.address == address).map(|m| json!({
+                    "name": m.name,
+                    "type": m.kind,
+                    "status": m.status,
+                    "score": m.score,
+                    "avg_rtt": m.avg_rtt,
+                    "at": m.at.map(seconds),
+                    "offset": m.offset,
+                    "rtt": m.rtt,
+                })).collect::<Vec<_>>(),
+                "t": mine.iter().map(|s| seconds(s.at)).collect::<Vec<_>>(),
+                "score": mine.iter().map(|s| s.score).collect::<Vec<_>>(),
+            })
+        })
+        .collect();
+    // The first, as one pool was given before several could be.
+    let pool = pools.first().cloned().unwrap_or_else(
+        || json!({ "address": null, "latest": null, "monitors": [], "t": [], "score": [] }),
+    );
     Ok(json!({
         "from": from,
         "to": to,
@@ -174,6 +191,7 @@ fn health_of(reader: &Reader, from: f64, to: f64) -> Result<Value> {
         "tx": tx,
         "latest": latest,
         "pool": pool,
+        "pools": pools,
         "availability": availability(&reader.sync_states(from, to)?, from, to),
         "database": {
             "bytes": size.bytes,
@@ -448,6 +466,14 @@ pub(crate) fn appliance_sources(path: &Path, query: &str) -> Result<Value> {
             );
         };
         let latest = reader.latest_appliance_sources(&name)?;
+        // The names its sources are shown by, the rest by their address.
+        let names = reader.source_names()?;
+        let label = |remote: &str| {
+            names
+                .iter()
+                .find(|(address, _)| address == remote)
+                .map_or_else(|| remote.to_owned(), |(_, n)| n.clone())
+        };
         let rows: Vec<ApplianceSourceRow> = reader
             .appliance_sources(from, to)?
             .into_iter()
@@ -471,6 +497,7 @@ pub(crate) fn appliance_sources(path: &Path, query: &str) -> Result<Value> {
                 };
                 json!({
                     "remote": remote,
+                    "label": label(remote),
                     "kind": mine.last().and_then(|r| r.kind.clone()),
                     "t": thinned.iter().map(|r| seconds(r.at)).collect::<Vec<_>>(),
                     "delay": series(|r| r.delay),
@@ -483,6 +510,7 @@ pub(crate) fn appliance_sources(path: &Path, query: &str) -> Result<Value> {
             json!({
                 "tally": s.tally,
                 "remote": s.remote,
+                "label": label(&s.remote),
                 "refid": s.refid,
                 "stratum": s.stratum,
                 "kind": s.kind,

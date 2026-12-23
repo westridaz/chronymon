@@ -185,12 +185,17 @@ Every 30 s it reads `/json`, and records
 - every minute, `gnss`, `gnss_constellation` and `gnss_satellite`
   from its receiver's fix and `sat_list`, and its place in whole
   degrees unless the appliance hides its location (`HIDELOC`);
+- every 15 minutes, with `CHRONYMOND_POOL_ADDRESS`, its pool score for
+  each address the pool knows it by, as for chronyd's server;
 - every minute, `appliance_source` (schema 17): its NTP sources, from
   its NTP Details page (`/ntp`), its ntpd's peer table as `ntpq -p`
   prints it, a row a source: its mark (system peer, PPS peer,
   candidate, outlier, falseticker), remote, refid, stratum, type, the
   seconds since its last packet, poll, reach, and delay, offset and
-  jitter, which the table gives in milliseconds.
+  jitter, which the table gives in milliseconds.  The LAN's own
+  servers, which the table gives by address, are shown by the names
+  `CHRONYMOND_SOURCE_NAMES` gives them (`ADDRESS=NAME`, comma-separated),
+  the address on hover; the rest by their address.
 
 Every `CHRONYMOND_WATCH_CLIENTS_INTERVAL` seconds, an hour by
 default, it reads the client list, `/clientsjson`: tens of megabytes
@@ -210,8 +215,11 @@ order, at most 8 a chart.  GPS is the receiver page as for gpsd, its
 signal path drawn from the peer table as chronyd's is from its
 sources: ntpd's system peer (`*`) and PPS peer (`o`) serve, its local
 clock and its pools are left out, its servers are one box, and its
-outputs are its NTP requests, its clients, its PTP port state in place
-of the NTP Pool's score, and the reader's browser.  Health charts the
+outputs are its NTP requests, its pool scores (one an address, when it
+is in the pool), its PTP port state (on a model that reports one; the
+NTP250 does not), its clients, and the reader's browser.  The pages'
+titles name the appliance and its model, not chronymon@, as it runs no
+chrony.  Health charts the
 appliance's temperatures, CPU and memory.
 
 In Docker, `docker/compose.yml` runs one container an appliance from
@@ -308,11 +316,14 @@ counted by country.  Aggregated, the countries are in the public view.
 The Health page shows the host:
 
 - **The NTP Pool's score**, with `CHRONYMOND_POOL_ADDRESS` set to the
-  address the pool knows this server by: fetched from
+  addresses the pool knows this server by, comma-separated, as a server
+  in the pool by its IPv4 and its IPv6 address is: each fetched from
   `www.ntppool.org/scores/ADDRESS/json` every 15 minutes, on a thread
   of its own so a slow site never holds up a poll; and each of the
   pool's monitors, its status, score, round trip and the offset it last
-  measured (`?monitor=*`).
+  measured (`?monitor=*`).  Kept by address (schema 18), a line an
+  address on the chart and a table of monitors each; the Prometheus
+  metrics label each by `address`.
 - **Availability**: the share of the range chronyd was synchronized,
   and at stratum 1, from its tracking rows; a gap of more than five
   minutes between rows, chronymond or chronyd down, is left out rather

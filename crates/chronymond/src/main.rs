@@ -160,11 +160,12 @@ struct Cli {
     #[arg(long, env = "CHRONYMOND_GEOIP")]
     geoip: Option<PathBuf>,
 
-    /// The address the NTP Pool knows this server by, IPv4 or IPv6, to
-    /// record its pool score (www.ntppool.org/scores/ADDRESS).  None by
-    /// default, and nothing is fetched.
-    #[arg(long, env = "CHRONYMOND_POOL_ADDRESS")]
-    pool_address: Option<IpAddr>,
+    /// The addresses the NTP Pool knows this server by, IPv4 or IPv6,
+    /// comma-separated, to record each one's pool score
+    /// (www.ntppool.org/scores/ADDRESS).  None by default, and nothing is
+    /// fetched.
+    #[arg(long, env = "CHRONYMOND_POOL_ADDRESS", value_delimiter = ',')]
+    pool_address: Vec<IpAddr>,
 
     /// A `CenterClick` appliance to watch alone, in place of chronyd, for
     /// a dashboard of its own: `NAME=URL`, or a host name.  Its status
@@ -183,6 +184,12 @@ struct Cli {
         default_value_t = 3600
     )]
     watch_clients_interval: u64,
+
+    /// Names to show the watched appliance's sources by, in place of the
+    /// addresses its peer table gives: `ADDRESS=NAME`, comma-separated,
+    /// such as the LAN's own servers'.  Others keep their addresses.
+    #[arg(long, env = "CHRONYMOND_SOURCE_NAMES", value_delimiter = ',', value_parser = source_name)]
+    source_names: Vec<(String, String)>,
 
     /// Other NTP servers to read the status of over HTTP, `CenterClick`'s
     /// NTP appliances: `NAME=URL`, comma-separated, such as
@@ -213,6 +220,37 @@ struct Cli {
     pid_file: PathBuf,
 }
 
+/// One `ADDRESS=NAME` of `--source-names`.
+fn source_name(text: &str) -> Result<(String, String), String> {
+    match text.split_once('=') {
+        Some((address, name)) if !address.trim().is_empty() && !name.trim().is_empty() => {
+            Ok((address.trim().to_owned(), name.trim().to_owned()))
+        }
+        _ => Err(format!(
+            "{text:?} is not ADDRESS=NAME, such as 192.0.2.10=ntp"
+        )),
+    }
+}
+
+/// The addresses as stored and said.
+fn pool_names(addresses: &[IpAddr]) -> Vec<String> {
+    addresses.iter().map(ToString::to_string).collect()
+}
+
+/// The pool's scores of `addresses` fetched, if any are named.
+fn start_pool(addresses: &[IpAddr]) -> Result<Option<Pool>> {
+    if addresses.is_empty() {
+        return Ok(None);
+    }
+    eprintln!(
+        "chronymond: recording the NTP Pool's score of {}",
+        pool_names(addresses).join(", ")
+    );
+    Ok(Some(
+        Pool::start(addresses).context("starting the pool threads")?,
+    ))
+}
+
 fn main() -> ExitCode {
     let cli = Cli::parse();
     let ran = match &cli.watch {
@@ -223,6 +261,8 @@ fn main() -> ExitCode {
                 geoip: cli.geoip.clone(),
                 clients_every: Duration::from_secs(cli.watch_clients_interval),
                 retention_days: cli.retention_days,
+                pool: cli.pool_address.clone(),
+                source_names: cli.source_names.clone(),
             },
         ),
         None => run(&cli),
@@ -588,13 +628,10 @@ fn run(cli: &Cli) -> Result<()> {
         }
         None => None,
     };
-    let pool = match cli.pool_address {
-        Some(address) => {
-            eprintln!("chronymond: recording the NTP Pool's score of {address}");
-            Some(Pool::start(address).context("starting the pool thread")?)
-        }
-        None => None,
-    };
+    let pool = start_pool(&cli.pool_address)?;
+    if !cli.pool_address.is_empty() {
+        log.write(|batch| batch.pool_addresses(&pool_names(&cli.pool_address)))?;
+    }
 
     let appliances = if cli.appliances.is_empty() {
         None

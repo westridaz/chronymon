@@ -82,7 +82,7 @@ function table(d) {
   }
   const rows = d.latest.map((s) => {
     const [words, tone] = TALLIES[s.tally] ?? [s.tally, ""];
-    return `<tr><td><span class="pill ${tone}">${esc(words)}</span></td><td class="wrap">${esc(s.remote)}</td>` +
+    return `<tr><td><span class="pill ${tone}">${esc(words)}</span></td><td class="wrap"${s.label && s.label !== s.remote ? ` title="${esc(s.remote)}"` : ""}>${esc(s.label ?? s.remote)}</td>` +
       `<td>${esc(s.refid)}</td><td>${s.stratum ?? "--"}</td><td>${esc(KINDS[s.kind] ?? s.kind ?? "--")}</td>` +
       `<td>${esc(when(s.since))}</td><td>${esc(when(s.poll))}</td><td>${esc(octal(s.reach))}</td>` +
       `<td>${esc(ms(s.delay))}</td><td>${esc(signed(s.offset))}</td><td>${esc(ms(s.jitter))}</td></tr>`;
@@ -113,7 +113,7 @@ function chartOf(host, title, lines, key, format, bounds) {
   const extra = lines.length > shown.length ? `, the first ${shown.length}` : "";
   charts.push(rangeChart($(host), {
     title: title + extra,
-    series: shown.map((l, i) => ({ label: l.remote, stroke: SOURCE_COLORS[i], width: 2, value: (u, v) => format(v) })),
+    series: shown.map((l, i) => ({ label: l.label ?? l.remote, stroke: SOURCE_COLORS[i], width: 2, value: (u, v) => format(v) })),
     data: [times, ...data],
     height: CHART_HEIGHT,
     bounds,

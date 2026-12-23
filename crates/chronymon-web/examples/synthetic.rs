@@ -581,6 +581,10 @@ const WATCHED_SOURCES: [WatchedSource; 9] = [
     },
 ];
 
+/// The addresses the NTP Pool knows the watched appliance by, as an
+/// NTP390's IPv4 and IPv6 are, and each one's usual score.
+const WATCHED_POOL: [(&str, f64); 2] = [("192.0.2.11", 19.8), ("2001:db8:614a:5::11", 19.2)];
+
 /// The `appliance` host: a `CenterClick` NTP390 watched alone for
 /// `hours`, as chronymond's watch mode records it.
 fn watched_appliance(
@@ -600,6 +604,14 @@ fn watched_appliance(
     let started = Timestamp::new(start, 0)?;
     log.write(|batch| {
         batch.watched_appliance(WATCHED)?;
+        let addresses: Vec<String> = WATCHED_POOL.iter().map(|(a, _)| (*a).to_owned()).collect();
+        batch.pool_addresses(&addresses)?;
+        // The LAN's own servers by name, as CHRONYMOND_SOURCE_NAMES has
+        // them.
+        batch.source_names(&[
+            ("192.0.2.10".to_owned(), "ntp".to_owned()),
+            ("192.0.2.12".to_owned(), "ntp2".to_owned()),
+        ])?;
         batch.poll_interval(started, WATCHED_EVERY as f64)?;
         batch.receiver_place(WATCHED, RECEIVER_PLACE.0, RECEIVER_PLACE.1)
     })?;
@@ -706,6 +718,19 @@ fn watched_appliance(
                 },
             )?;
             batch.gnss_satellites(when, WATCHED, &satellites)?;
+            if (second - start) % POOL_EVERY == 0 {
+                for &(address, usual) in &WATCHED_POOL {
+                    batch.pool_scores(
+                        address,
+                        &[PoolScore {
+                            at: when,
+                            score: usual - noise.normal(0.1).abs(),
+                            step: 1.0,
+                            offset: None,
+                        }],
+                    )?;
+                }
+            }
             let sources: Vec<ApplianceSource> = WATCHED_SOURCES
                 .iter()
                 .map(|w| {
@@ -1151,7 +1176,9 @@ fn main() -> Result<(), Box<dyn Error>> {
                 } else {
                     20.0 - noise.normal(0.05).abs()
                 };
-                batch.pool_monitors(&[
+                batch.pool_monitors(
+                    POOL_ADDRESS,
+                    &[
                     PoolMonitor {
                         id: 24,
                         name: "recentmedian".to_owned(),
@@ -1185,7 +1212,8 @@ fn main() -> Result<(), Box<dyn Error>> {
                         offset: Some(-0.000_31),
                         rtt: Some(150.9),
                     },
-                ])?;
+                ],
+                )?;
                 batch.pool_scores(
                     POOL_ADDRESS,
                     &[PoolScore {

@@ -76,16 +76,21 @@
 # CHRONYMOND_WATCH_CLIENTS_INTERVAL seconds; 0 never.
 #CHRONYMOND_WATCH=ntp1=http://ntp1
 #CHRONYMOND_WATCH_CLIENTS_INTERVAL=3600
+# Names to show the watched appliance's sources by, in place of the
+# addresses its peer table gives: ADDRESS=NAME, comma-separated, such as
+# the LAN's own servers'.  The rest keep their addresses.
+#CHRONYMOND_SOURCE_NAMES=192.0.2.10=ntp,192.0.2.11=ntp1
 
 # Seconds between counts of chronyd's client log (`clients`): its NTP
 # clients, by IP version, those active within as long, and the
 # busiest, on the Traffic page.  0 counts none.
 #CHRONYMOND_CLIENTS_INTERVAL=300
 
-# The address the NTP Pool knows this server by, IPv4 or IPv6, to
-# record its pool score from www.ntppool.org every 15 minutes, on the
-# Health page.  None by default, and nothing is fetched.
-#CHRONYMOND_POOL_ADDRESS=2001:db8::123
+# The addresses the NTP Pool knows this server by, IPv4 or IPv6,
+# comma-separated, to record each one's pool score from www.ntppool.org
+# every 15 minutes, on the Health page.  None by default, and nothing is
+# fetched.
+#CHRONYMOND_POOL_ADDRESS=192.0.2.123,2001:db8::123
 
 # Days of measurements kept: older rows are deleted hourly, a little at
 # a time, so the database stops growing.  The journal, the pool's

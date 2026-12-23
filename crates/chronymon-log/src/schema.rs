@@ -14,7 +14,7 @@ use chronymon_control::report::ReferenceId;
 /// Bumped when the tables change shape, or what a column holds.  The
 /// daemon refuses a database of a later version rather than write into
 /// what it does not understand.
-pub const VERSION: i64 = 17;
+pub const VERSION: i64 = 18;
 
 /// The first schema with chronyd's log files' tables.  A database of
 /// schema 1 gains them, empty, on open: no migration but `TABLES`.
@@ -281,6 +281,55 @@ pub const APPLIANCE_TIMING: i64 = 16;
 /// but `TABLES`.
 pub const APPLIANCE_SOURCES: i64 = 17;
 
+/// The first schema whose `pool_score` and `pool_monitor` are by
+/// address: a server known to the NTP Pool by several, as an appliance
+/// by its IPv4 and its IPv6 address, has a score and monitors for each.
+/// Older ones' rows are kept, as the address `pool_address` names.
+pub const POOL_BY_ADDRESS: i64 = 18;
+
+/// The first schema with `pool_score`, by [`HEALTH`]; older ones have
+/// no pool tables to carry over.
+const POOL_TABLES: i64 = 12;
+
+/// An older schema's pool tables renamed out of [`TABLES`]' way, when
+/// it has them.
+pub(crate) fn pool_aside(found: i64) -> String {
+    let monitors = if found >= SKY {
+        "ALTER TABLE pool_monitor RENAME TO old_pool_monitor;"
+    } else {
+        ""
+    };
+    format!("ALTER TABLE pool_score RENAME TO old_pool_score; {monitors}")
+}
+
+/// Their rows copied into [`TABLES`]' new ones, as of the address
+/// `pool_address` named, or none if it named none; the old dropped.
+pub(crate) fn pool_back(found: i64) -> String {
+    let address = format!("COALESCE((SELECT value FROM meta WHERE key = '{POOL_ADDRESS}'), '')");
+    let monitors = if found >= SKY {
+        format!(
+            "INSERT INTO pool_monitor (address, id, name, type, status, score, avg_rtt, at, offset,
+                 rtt)
+                 SELECT {address}, id, name, type, status, score, avg_rtt, at, offset, rtt
+                 FROM old_pool_monitor;
+             DROP TABLE old_pool_monitor;"
+        )
+    } else {
+        String::new()
+    };
+    format!(
+        "INSERT INTO pool_score (address, at, score, step, offset)
+             SELECT {address}, at, score, step, offset FROM old_pool_score;
+         DROP TABLE old_pool_score;
+         {monitors}"
+    )
+}
+
+/// Whether an older schema's pool tables are carried over.
+pub(crate) const fn pool_carried(found: i64) -> bool {
+    found >= POOL_TABLES && found < POOL_BY_ADDRESS
+}
+
 /// Schema 15's `appliance`'s new columns: NULL in a row from before.
 pub(crate) const APPLIANCE_TIMING_COLUMNS: &str = "
     ALTER TABLE appliance ADD COLUMN board_temperature REAL;
@@ -302,6 +351,11 @@ pub(crate) const APPLIANCE_TIMING_COLUMNS: &str = "
 /// name, when chronymond watches one in place of chronyd: chronymon-web
 /// then serves that appliance's dashboard.
 pub const WATCHED_APPLIANCE: &str = "watched_appliance";
+
+/// The `meta` key of the names a watched appliance's sources are shown
+/// by, `ADDRESS=NAME` comma-separated, as chronymond was last told:
+/// the LAN's own servers, which its peer table gives by address.
+pub const SOURCE_NAMES: &str = "source_names";
 
 /// The first schema with `client_country`.  An older database gains it,
 /// empty, on open: no migration but `TABLES`.
@@ -353,8 +407,13 @@ pub(crate) const RECEIVER_PLACE: &str = "receiver_place";
 pub(crate) const RETENTION_DAYS: &str = "retention_days";
 
 /// The `meta` key of the address the NTP Pool knows this server by,
-/// whose score `pool_score` holds; none when not asked for.
+/// before schema 18; none when not asked for.
 pub(crate) const POOL_ADDRESS: &str = "pool_address";
+
+/// The `meta` key of the addresses the NTP Pool knows this server by,
+/// comma-separated, as chronymond was last told; none when not asked
+/// for.
+pub(crate) const POOL_ADDRESSES: &str = "pool_addresses";
 
 /// A `tempcomp_since` for an older database with a `tempcomp` line
 /// recorded and none: its first daemon start.
@@ -938,12 +997,13 @@ pub(crate) const TABLES: &str = r"
         active  INTEGER NOT NULL
     ) STRICT;
 
-    -- The NTP Pool's monitors of this server as last fetched, replaced
-    -- each time: each one's status ('active', 'testing', 'candidate'),
+    -- The NTP Pool's monitors of this server as last fetched, by the
+    -- address the pool knows it by, each address's replaced each time: each one's status ('active', 'testing', 'candidate'),
     -- score, mean round trip, ms, when it last scored, and the offset,
     -- seconds, and round trip it last measured, NULL when not given.
     CREATE TABLE IF NOT EXISTS pool_monitor (
-        id      INTEGER PRIMARY KEY,
+        address TEXT    NOT NULL,
+        id      INTEGER NOT NULL,
         name    TEXT    NOT NULL,
         type    TEXT    NOT NULL,
         status  TEXT    NOT NULL,
@@ -951,17 +1011,22 @@ pub(crate) const TABLES: &str = r"
         avg_rtt REAL,
         at      INTEGER,
         offset  REAL,
-        rtt     REAL
+        rtt     REAL,
+        PRIMARY KEY (address, id)
     ) STRICT;
 
     -- The NTP Pool's score of this server, as its scores API gives it
-    -- (`/scores/IP/json`): a row per score, at the pool's time.
+    -- (`/scores/IP/json`): a row per score, at the pool's time, by the
+    -- address the pool knows the server by.
     CREATE TABLE IF NOT EXISTS pool_score (
-        at     INTEGER PRIMARY KEY,
-        score  REAL NOT NULL,
-        step   REAL NOT NULL,
-        offset REAL
+        address TEXT    NOT NULL,
+        at      INTEGER NOT NULL,
+        score   REAL    NOT NULL,
+        step    REAL    NOT NULL,
+        offset  REAL,
+        PRIMARY KEY (address, at)
     ) STRICT;
+    CREATE INDEX IF NOT EXISTS pool_score_at ON pool_score(at);
 
     -- How far each log file has been read, by inode, which survives
     -- logrotate's renames: a file grown since is read from here, one of

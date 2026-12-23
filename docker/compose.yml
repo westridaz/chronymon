@@ -24,6 +24,10 @@ x-chronymon: &chronymon
     # dbip-country-lite .mmdb, or MaxMind's GeoLite2-Country) at /geoip
     # and name it here.
     # CHRONYMOND_GEOIP: /geoip/dbip-country-lite.mmdb
+    # The LAN's own servers by name in each appliance's sources and
+    # signal path, ADDRESS=NAME, comma-separated; the rest keep their
+    # addresses.
+    # CHRONYMOND_SOURCE_NAMES: 192.0.2.10=ntp,192.0.2.11=ntp1,192.0.2.12=ntp2,192.0.2.13=ntp3
 
 services:
   ntp1:
@@ -31,6 +35,9 @@ services:
     environment:
       <<: *environment
       CHRONYMON_APPLIANCE: ntp1=http://ntp1
+      # The addresses the NTP Pool knows it by, comma-separated, for its
+      # pool scores.
+      # CHRONYMOND_POOL_ADDRESS: 2001:db8::1
     ports: ["7123:8323"]
     volumes:
       - ntp1:/var/lib/chronymon
@@ -41,6 +48,9 @@ services:
     environment:
       <<: *environment
       CHRONYMON_APPLIANCE: ntp2=http://ntp2
+      # The addresses the NTP Pool knows it by, comma-separated, for its
+      # pool scores.
+      # CHRONYMOND_POOL_ADDRESS: 2001:db8::2
     ports: ["8123:8323"]
     volumes:
       - ntp2:/var/lib/chronymon
@@ -51,6 +61,9 @@ services:
     environment:
       <<: *environment
       CHRONYMON_APPLIANCE: ntp3=http://ntp3
+      # The addresses the NTP Pool knows it by, comma-separated, for its
+      # pool scores.
+      # CHRONYMOND_POOL_ADDRESS: 2001:db8::3
     ports: ["9123:8323"]
     volumes:
       - ntp3:/var/lib/chronymon
