@@ -54,6 +54,9 @@ const GPS: &str = include_str!("gps.html");
 /// One appliance's dashboard, for a database that watches it alone.
 const APPLIANCE: &str = include_str!("appliance.html");
 
+/// That appliance's NTP sources.
+const APPLIANCE_SOURCES: &str = include_str!("appliance-sources.html");
+
 /// This server and the other NTP servers chronymond reads, side by side.
 const SERVERS: &str = include_str!("servers.html");
 /// One screen for an unattended display: the clock's state in large
@@ -208,7 +211,10 @@ fn main() -> Result<()> {
                 Some(_) => Response::ok(HTML, APPLIANCE.to_owned()),
                 None => Response::ok(HTML, LIVE.to_owned()),
             },
-            "/sources" => Response::ok(HTML, SOURCES.to_owned()),
+            "/sources" => match api::watched(database) {
+                Some(_) => Response::ok(HTML, APPLIANCE_SOURCES.to_owned()),
+                None => Response::ok(HTML, SOURCES.to_owned()),
+            },
             "/source" => Response::ok(HTML, SOURCE.to_owned()),
             "/refclocks" => Response::ok(HTML, REFCLOCKS.to_owned()),
             "/temperature" => Response::ok(HTML, TEMPERATURE.to_owned()),
@@ -241,6 +247,7 @@ fn main() -> Result<()> {
             "/api/skymask" => json(health::sky_mask(database, query)),
             "/api/satellite" => json(health::satellite(database, query)),
             "/api/appliances" => json(health::appliances(database, query)),
+            "/api/appliance_sources" => json(health::appliance_sources(database, query)),
             "/metrics" => match metrics::metrics(database) {
                 Ok(text) => Response::ok(PROMETHEUS, text),
                 Err(e) => Response {

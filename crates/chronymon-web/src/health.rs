@@ -5,6 +5,7 @@
 
 use crate::viewer::masked;
 use chronymon_log::reader::ApplianceRow;
+use chronymon_log::reader::ApplianceSourceRow;
 use std::path::Path;
 
 use anyhow::Result;
@@ -428,6 +429,79 @@ pub(crate) fn appliances(path: &Path, query: &str) -> Result<Value> {
             })
             .collect();
         Ok(json!({ "from": from, "to": to, "appliances": appliances }))
+    })
+}
+
+/// The most points a line of `/api/appliance_sources` has: a source
+/// read every minute has a day's.
+const MOST_SOURCE_POINTS: usize = 1440;
+
+/// `/api/appliance_sources?from=&to=`: the watched appliance's NTP
+/// sources as last read, and each one's delay, offset and jitter over
+/// the range, a line a remote, in the table's order.
+pub(crate) fn appliance_sources(path: &Path, query: &str) -> Result<Value> {
+    let (from, to) = range(query)?;
+    api::read_database(path, |reader| {
+        let Some(name) = reader.watched_appliance()? else {
+            return Ok(
+                json!({ "from": from, "to": to, "name": null, "at": null, "latest": [], "lines": [] }),
+            );
+        };
+        let latest = reader.latest_appliance_sources(&name)?;
+        let rows: Vec<ApplianceSourceRow> = reader
+            .appliance_sources(from, to)?
+            .into_iter()
+            .filter(|r| r.name == name)
+            .collect();
+        // The table's remotes first, in its order, then any gone since.
+        let mut remotes: Vec<&str> = latest.iter().map(|s| s.remote.as_str()).collect();
+        for r in &rows {
+            if !remotes.contains(&r.remote.as_str()) {
+                remotes.push(&r.remote);
+            }
+        }
+        let lines: Vec<Value> = remotes
+            .iter()
+            .map(|remote| {
+                let mine: Vec<&ApplianceSourceRow> =
+                    rows.iter().filter(|r| r.remote == *remote).collect();
+                let thinned = thinned_to(&mine, MOST_SOURCE_POINTS);
+                let series = |f: fn(&ApplianceSourceRow) -> Option<f64>| {
+                    thinned.iter().map(|r| f(r)).collect::<Vec<_>>()
+                };
+                json!({
+                    "remote": remote,
+                    "kind": mine.last().and_then(|r| r.kind.clone()),
+                    "t": thinned.iter().map(|r| seconds(r.at)).collect::<Vec<_>>(),
+                    "delay": series(|r| r.delay),
+                    "offset": series(|r| r.offset),
+                    "jitter": series(|r| r.jitter),
+                })
+            })
+            .collect();
+        let source = |s: &ApplianceSourceRow| {
+            json!({
+                "tally": s.tally,
+                "remote": s.remote,
+                "refid": s.refid,
+                "stratum": s.stratum,
+                "kind": s.kind,
+                "since": s.since,
+                "poll": s.poll,
+                "reach": s.reach,
+                "delay": s.delay,
+                "offset": s.offset,
+                "jitter": s.jitter,
+            })
+        };
+        Ok(json!({
+            "from": from,
+            "to": to,
+            "name": name,
+            "at": latest.first().map(|s| seconds(s.at)),
+            "latest": latest.iter().map(source).collect::<Vec<_>>(),
+            "lines": lines,
+        }))
     })
 }
 

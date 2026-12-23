@@ -58,6 +58,7 @@ mod health;
 mod host;
 mod ingest;
 mod lifecycle;
+mod ntpq;
 mod pool;
 mod pps;
 mod retention;

@@ -46,9 +46,10 @@ To build the package yourself, with
 ### CenterClick appliances, in Docker
 
 An NTP appliance chronymond cannot run on, such as CenterClick's NTP250,
-NTP370 or NTP390, gets a dashboard of its own: chronymon's Live, GPS,
-Traffic and Health pages, from what the appliance's web interface
-serves (`/json` every 30 s, `/clientsjson` every hour).  One container
+NTP370 or NTP390, gets a dashboard of its own: chronymon's Live,
+Sources, GPS, Traffic and Health pages, from what the appliance's web
+interface serves (`/json` every 30 s, its NTP Details page every
+minute, `/clientsjson` every hour).  One container
 an appliance, from the published image
 `ghcr.io/westridaz/chronymon`, amd64 and arm64.  Copy
 [`docker/compose.yml`](docker/compose.yml) to the Docker host, set each

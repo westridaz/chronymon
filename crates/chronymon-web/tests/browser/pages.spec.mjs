@@ -1890,7 +1890,7 @@ test("Appliance: its own Live page, its header, and only the pages it fills", as
   await expect(page.locator("#status")).toContainText("NTP390");
   await expect(page.locator("#status")).toContainText("XO discipline");
   const shown = page.locator("nav.nav a:not([hidden])");
-  await expect(shown).toHaveText(["Live", "GPS", "Traffic", "Health"]);
+  await expect(shown).toHaveText(["Live", "Sources", "GPS", "Traffic", "Health"]);
   const cards = page.locator("#appliance-cards .server-card");
   await expect(cards).toHaveCount(4);
   await expect(cards.nth(1)).toContainText("PPS-GPS");
@@ -1908,9 +1908,9 @@ test("Appliance: an unreachable spell is a gap in its history, not a line across
 });
 
 test("Appliance: chronyd's pages leave its nav, wherever they are reached from", async ({ page }) => {
-  for (const path of ["/gps", "/traffic", "/health"]) {
+  for (const path of ["/sources", "/gps", "/traffic", "/health"]) {
     await page.goto(`${APPLIANCE_HOST}${path}`);
-    await expect(page.locator("nav.nav a:not([hidden])")).toHaveText(["Live", "GPS", "Traffic", "Health"]);
+    await expect(page.locator("nav.nav a:not([hidden])")).toHaveText(["Live", "Sources", "GPS", "Traffic", "Health"]);
   }
 });
 
@@ -1935,4 +1935,41 @@ test("Appliance: Health is the appliance's temperatures, CPU and memory", async 
   await expect(page.locator("#temperature-chart")).toContainText("SoC");
   await expect(page.locator("#network-panel")).toBeHidden();
   await expect(page.locator("#pool-panel")).toBeHidden();
+});
+
+test("Appliance: its sources, as its peer table, and their offsets and jitter", async ({ page }) => {
+  await page.goto(`${APPLIANCE_HOST}/sources`);
+  await expect(page.locator("#sources-title")).toHaveText("ntp1's sources");
+  const rows = page.locator("#sources-table tbody tr");
+  await expect(rows).toHaveCount(9);
+  await expect(rows.nth(2)).toContainText("system peer");
+  await expect(rows.nth(2)).toContainText("GPSD(0)");
+  await expect(rows.nth(1)).toContainText("PPS peer");
+  await expect(rows.nth(0)).toContainText("falseticker");
+  await expect(rows.nth(5)).toContainText("discarded");
+  await expect(rows.nth(3)).toContainText("377");
+  for (const chart of ["pps-chart", "servers-chart", "jitter-chart", "gpsd-chart"]) {
+    await expect(page.locator(`#${chart} .uplot`)).toHaveCount(1);
+  }
+  // The pool, with no samples, is on no chart; the servers are.
+  await expect(page.locator("#servers-chart")).not.toContainText("ntppool.time.nl");
+  await expect(page.locator("#servers-chart")).toContainText("2001:db8:712:94:198:159:15");
+});
+
+test("Appliance: a model without a timing processor's figures shows no empty Timing", async ({ page }) => {
+  await page.route("**/api/status", async (route) => {
+    const response = await route.fetch();
+    const status = await response.json();
+    for (const k of ["discipline", "pps_gps_stddev", "pps_in_offset", "pps_out_offset", "pps_hold_offset",
+      "pps_gps_frequency", "pps_out_frequency", "ptp_state"]) status.appliance[k] = null;
+    status.appliance.model = "NTP250";
+    return route.fulfill({ response, json: status });
+  });
+  await page.goto(`${APPLIANCE_HOST}/`);
+  await expect(page.locator("#appliance-cards .server-card")).toHaveCount(3);
+  await expect(page.locator("#appliance-cards")).not.toContainText("Timing");
+  await expect(page.locator("#status")).not.toContainText("XO discipline");
+  await expect(page.locator("#pps-chart")).toBeHidden();
+  await expect(page.locator("#discipline-chart")).toBeHidden();
+  await expect(page.locator("#jitter-chart .uplot")).toHaveCount(1);
 });

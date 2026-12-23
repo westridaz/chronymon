@@ -14,6 +14,7 @@
 
 <nav class="panel nav">
   <a href="/" aria-current="page">Live</a>
+  <a href="/sources">Sources</a>
   <a href="/gps">GPS</a>
   <a href="/traffic">Traffic</a>
   <a href="/health">Health</a>
@@ -72,6 +73,11 @@ function card(title, rows, color = TRACE) {
 
 const good = (v) => (v == null || v === "good" ? undefined : "warn");
 
+// Whether the appliance reports its timing processor's figures: the
+// NTP250 has none.
+const hasTiming = (a) =>
+  [a.discipline, a.pps_gps_stddev, a.pps_in_offset, a.pps_out_offset, a.pps_hold_offset, a.ptp_state].some((v) => v != null);
+
 function cards(a, now) {
   if (!a) return `<span class="muted">No read yet: chronymond reads the appliance every 30 s.</span>`;
   if (a.error) {
@@ -87,7 +93,7 @@ function cards(a, now) {
       ["clock jitter", ns(a.clock_jitter)], ["system jitter", ns(a.system_jitter)],
       ["received", perSecond(a.rx_rate)], ["sent", perSecond(a.tx_rate)], ["clients", clients],
     ], COLORS[0]),
-    card("Timing", [
+    hasTiming(a) && card("Timing", [
       ["XO discipline", share(a.discipline)],
       ["PPS-GPS", `${ppb(a.pps_gps_frequency)}, σ ${ns(a.pps_gps_stddev)}`],
       ["PPS-IN", signedNs(a.pps_in_offset)], ["PPS-OUT", `${ppb(a.pps_out_frequency)}, ${signedNs(a.pps_out_offset)}`],
@@ -106,7 +112,7 @@ function cards(a, now) {
       ["memory", a.memory_used == null ? "--" : `${mib(a.memory_used)} of ${mib(a.memory_total)}`],
       ["up", a.uptime == null ? "--" : age(a.uptime)],
     ], COLORS[3]),
-  ].join("");
+  ].filter(Boolean).join("");
 }
 
 async function load(signal) {
@@ -131,13 +137,15 @@ async function load(signal) {
   chart("jitter-chart", "Jitter", [
     line("clock", 0, (u, v) => ns(v)), line("system", 1, (u, v) => ns(v)),
   ], [s.clock_jitter, s.system_jitter], ns);
-  chart("pps-chart", "PPS against the oscillator", [
+  const timing = status.appliance && hasTiming(status.appliance);
+  for (const id of ["pps-chart", "discipline-chart"]) $(id).closest(".panel").hidden = !timing;
+  if (timing) chart("pps-chart", "PPS against the oscillator", [
     line("PPS-GPS σ", 0, (u, v) => ns(v)), line("PPS-IN", 1, (u, v) => signedNs(v)),
     line("PPS-OUT", 2, (u, v) => signedNs(v)), line("PPS-HOLD", 3, (u, v) => signedNs(v)),
   ], [s.pps_gps_stddev, s.pps_in_offset, s.pps_out_offset, s.pps_hold_offset], signedNs, false);
   chart("pll-chart", "PLL frequency", [line("PLL", 0, (u, v) => (v == null ? "--" : ppm(v, true)))],
     [s.pll_frequency], (v) => ppm(v, true), false);
-  chart("discipline-chart", "Oscillator discipline", [line("XO", 1, (u, v) => share(v))],
+  if (timing) chart("discipline-chart", "Oscillator discipline", [line("XO", 1, (u, v) => share(v))],
     [s.discipline], share, false);
   chart("requests-chart", "NTP packets per second", [
     line("received", 0, (u, v) => perSecond(v)), line("sent", 1, (u, v) => perSecond(v)),

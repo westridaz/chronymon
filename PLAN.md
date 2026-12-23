@@ -446,7 +446,9 @@ Journal, Distribution, Kiosk.
   arm64 build cross-compiled, not emulated.  The Pi's own chronyd stays
   on the Debian package: chronyd answers `serverstats`, `clients` and
   `ntpdata` only on its local socket, and the host's health and PPS
-  are local too.
+  are local too.  Its sources come from its NTP Details page, `ntpq -p`
+  as HTML, for want of any other way: the table parsed, wrapped rows
+  and all, into `appliance_source` (schema 17).
 - Raw rows forever, every `selection` row included.  No alerting.
 - Separate daemon and web binaries; web served directly on
   127.0.0.1:8323, read-only, no authentication.
@@ -499,7 +501,8 @@ Done, 2026-12-23:
 
 7. The Servers page: this server beside the CenterClick appliances
    chronymond reads (1.7.0).
-8. A dashboard for each appliance, watched alone in Docker (1.8.0).
+8. A dashboard for each appliance, watched alone in Docker (1.8.0),
+   with its sources (1.8.1).
 
 Not wanted for now: a daily summary by email, and alerts (GPS fix
 lost, pool score under 10, stratum changed).

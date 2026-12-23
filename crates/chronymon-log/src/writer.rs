@@ -223,6 +223,28 @@ pub struct ApplianceStatus {
     pub clients_v6: Option<i64>,
 }
 
+/// One of a watched appliance's NTP sources, as its ntpd's peer table
+/// shows it, as `appliance_source` holds it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ApplianceSource {
+    /// Its mark: `*`, `o`, `+`, `-`, `x`, `#` or a space.
+    pub tally: String,
+    pub remote: String,
+    pub refid: String,
+    pub stratum: Option<i64>,
+    /// `l`, `u`, `p`, `b`, `m` or `s`.
+    pub kind: Option<String>,
+    /// Seconds since its last packet.
+    pub since: Option<i64>,
+    /// Seconds.
+    pub poll: Option<i64>,
+    pub reach: Option<i64>,
+    /// Seconds.
+    pub delay: Option<f64>,
+    pub offset: Option<f64>,
+    pub jitter: Option<f64>,
+}
+
 /// chronyd's clients from one country, as `client_country` holds them.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ClientCountry {
@@ -729,6 +751,28 @@ impl Batch<'_> {
     /// place of chronyd.
     pub fn watched_appliance(&self, name: &str) -> Result<()> {
         self.set_meta(WATCHED_APPLIANCE, name)
+    }
+
+    /// The watched appliance `name`'s NTP sources, as read at `at`.
+    pub fn appliance_sources(
+        &self,
+        at: Timestamp,
+        name: &str,
+        sources: &[ApplianceSource],
+    ) -> Result<()> {
+        let at = to_stored(at)?;
+        let mut insert = self.connection.prepare(
+            "INSERT INTO appliance_source (at, name, tally, remote, refid, stratum, type, since,
+                 poll, reach, delay, offset, jitter)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+        )?;
+        for s in sources {
+            insert.execute(params![
+                at, name, s.tally, s.remote, s.refid, s.stratum, s.kind, s.since, s.poll, s.reach,
+                s.delay, s.offset, s.jitter
+            ])?;
+        }
+        Ok(())
     }
 
     pub fn appliance(&self, at: Timestamp, a: &ApplianceStatus) -> Result<()> {
@@ -1421,6 +1465,7 @@ mod tests {
     use chronymon_control::report::SourceState;
 
     use super::*;
+    use crate::schema::APPLIANCE_SOURCES;
     use crate::schema::APPLIANCE_TIMING;
     use crate::schema::COUNTRIES;
     use crate::schema::GNSS;
@@ -1790,6 +1835,54 @@ mod tests {
         };
         // The journal is kept.
         assert_eq!((count("host_health"), count("event")), (2, 1));
+        let _ = std::fs::remove_dir_all(&directory);
+    }
+
+    #[test]
+    fn adds_appliance_sources_to_schema_16() {
+        let directory =
+            std::env::temp_dir().join(format!("chronymon-log-v16-{}", std::process::id()));
+        std::fs::create_dir_all(&directory).expect("a directory");
+        let path = directory.join("test.sqlite");
+        let _ = std::fs::remove_file(&path);
+        {
+            let log = Log::open(&path).expect("created");
+            log.connection
+                .execute_batch(
+                    "DROP TABLE appliance_source;
+                     UPDATE meta SET value = '16' WHERE key = 'schema_version';",
+                )
+                .expect("downgraded");
+        }
+        let mut log = Log::open(&path).expect("migrated");
+        assert_eq!(schema_version(&log), VERSION);
+        const { assert!(VERSION >= APPLIANCE_SOURCES) };
+        let source = ApplianceSource {
+            tally: "*".to_owned(),
+            remote: "GPSD(0)".to_owned(),
+            refid: ".GPS.".to_owned(),
+            stratum: Some(7),
+            kind: Some("l".to_owned()),
+            since: Some(9),
+            poll: Some(16),
+            reach: Some(0o377),
+            delay: Some(0.0),
+            offset: Some(-0.032_921_4),
+            jitter: Some(0.010_564_4),
+        };
+        log.write(|batch| {
+            batch.appliance_sources(
+                Timestamp::from_second(1_800_000_000).expect("a time"),
+                "ntp1",
+                std::slice::from_ref(&source),
+            )
+        })
+        .expect("written");
+        let reach: i64 = log
+            .connection
+            .query_row("SELECT reach FROM appliance_source", [], |row| row.get(0))
+            .expect("read");
+        assert_eq!(reach, 255);
         let _ = std::fs::remove_dir_all(&directory);
     }
 

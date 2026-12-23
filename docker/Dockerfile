@@ -21,14 +21,14 @@ RUN case "$TARGETARCH" in \
 ENV CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=aarch64-linux-gnu-gcc \
     CC_aarch64_unknown_linux_gnu=aarch64-linux-gnu-gcc
 RUN cargo build --release --locked --target "$(cat /target)" -p chronymond -p chronymon-web \
-    && mkdir -p /out/bin /out/data \
+    && mkdir -p /out/bin \
     && cp "target/$(cat /target)/release/chronymond" "target/$(cat /target)/release/chronymon-web" /out/bin/
 
 FROM debian:bookworm-slim
 COPY --from=build /out/bin/ /usr/local/bin/
 COPY docker/entrypoint.sh /usr/local/bin/chronymon-entrypoint
-COPY --from=build --chown=10001:10001 /out/data/ /var/lib/chronymon/
-USER 10001:10001
+# Started as root, for entrypoint.sh to give the volume, whoever made
+# it, to the user both programs then run as.
 VOLUME /var/lib/chronymon
 EXPOSE 8323
 ENTRYPOINT ["/usr/local/bin/chronymon-entrypoint"]

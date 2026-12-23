@@ -11,6 +11,8 @@
 //!   the appliance hides it.
 //! - `server_stats`: the NTP requests it received, counted from its
 //!   packet rate, as chronyd counts its own.
+//! - `appliance_source`: its NTP sources, from its NTP Details page's
+//!   peer table, every [`SKY_EVERY`].
 //! - `client_counts`, `client_top`, `client_country`: its client list,
 //!   `/clientsjson`, every so often: tens of megabytes on a busy server.
 
@@ -29,6 +31,7 @@ use chronymon_control::report::Address;
 use chronymon_control::report::ClientAccess;
 use chronymon_control::report::ServerStats;
 use chronymon_control::report::ServerTimestamps;
+use chronymon_log::writer::ApplianceSource;
 use chronymon_log::writer::Batch;
 use chronymon_log::writer::ChronydState;
 use chronymon_log::writer::ClientCounts;
@@ -55,6 +58,7 @@ use crate::clients::Count;
 use crate::clients::count;
 use crate::clients::countries;
 use crate::geoip::GeoIp;
+use crate::ntpq;
 use crate::retention::Retention;
 
 /// How often the status is read.
@@ -148,13 +152,20 @@ pub(crate) fn run(appliance: &Appliance, options: &Options) -> Result<()> {
         clients.is_none(),
     );
     let url = format!("{}{STATUS_PATH}", appliance.url);
+    let sources_url = format!("{}{}", appliance.url, ntpq::PATH);
     let mut next = Instant::now();
     loop {
         let read = get(&agent, &url);
+        let sources = watch
+            .sources_due()
+            .then(|| get_text(&agent, &sources_url).map(|page| ntpq::sources(&page)));
         let counted = clients.as_ref().and_then(|c| c.try_iter().last());
         log.write(|batch| {
             let at = Timestamp::now();
             watch.record(batch, at, read)?;
+            if let Some(sources) = sources {
+                watch.record_sources(batch, at, sources)?;
+            }
             if let Some(count) = &counted {
                 count.record(batch, at)?;
             }
@@ -176,14 +187,19 @@ pub(crate) fn run(appliance: &Appliance, options: &Options) -> Result<()> {
 
 /// The appliance's status, read, or why not.
 fn get(agent: &ureq::Agent, url: &str) -> Result<Value, String> {
-    let body = agent
+    let body = get_text(agent, url)?;
+    serde_json::from_str(&body).map_err(|e| format!("{url}: not JSON: {e}"))
+}
+
+/// A page of the appliance's, or why not.
+fn get_text(agent: &ureq::Agent, url: &str) -> Result<String, String> {
+    agent
         .get(url)
         .call()
         .map_err(|e| format!("{url}: {e}"))?
         .body_mut()
         .read_to_string()
-        .map_err(|e| format!("{url}: {e}"))?;
-    serde_json::from_str(&body).map_err(|e| format!("{url}: not JSON: {e}"))
+        .map_err(|e| format!("{url}: {e}"))
 }
 
 /// What is kept from read to read.
@@ -199,6 +215,10 @@ struct Watch {
     sky_at: Option<Instant>,
     /// When the counts were last recorded from the status.
     counts_at: Option<Instant>,
+    /// When the sources were last read, and whether that read failed,
+    /// so a failure is said once.
+    sources_at: Option<Instant>,
+    sources_failing: bool,
     /// Whether the receiver's place is recorded.
     placed: bool,
     /// NTP requests received and responses sent, counted from the
@@ -217,6 +237,8 @@ impl Watch {
             failing: false,
             sky_at: None,
             counts_at: None,
+            sources_at: None,
+            sources_failing: false,
             placed: false,
             received: 0.0,
             sent: 0.0,
@@ -274,6 +296,47 @@ impl Watch {
             }
         }
         self.retention.poll(batch, at)
+    }
+
+    /// Whether the sources are due a read.
+    fn sources_due(&mut self) -> bool {
+        let due = self.sources_at.is_none_or(|at| at.elapsed() >= SKY_EVERY);
+        if due {
+            self.sources_at = Some(Instant::now());
+        }
+        due
+    }
+
+    /// The sources read, if the page had them.
+    fn record_sources(
+        &mut self,
+        batch: &Batch<'_>,
+        at: Timestamp,
+        read: Result<Vec<ApplianceSource>, String>,
+    ) -> chronymon_log::error::Result<()> {
+        let read = read.and_then(|sources| {
+            if sources.is_empty() {
+                Err(format!("no peer table on its {} page", ntpq::PATH))
+            } else {
+                Ok(sources)
+            }
+        });
+        match read {
+            Ok(sources) => {
+                if self.sources_failing {
+                    eprintln!("chronymond: appliance {}: sources read again", self.name);
+                    self.sources_failing = false;
+                }
+                batch.appliance_sources(at, &self.name, &sources)
+            }
+            Err(e) => {
+                if !self.sources_failing {
+                    eprintln!("chronymond: appliance {}: sources: {e}", self.name);
+                    self.sources_failing = true;
+                }
+                Ok(())
+            }
+        }
     }
 
     /// The requests received and responses sent since the last read,

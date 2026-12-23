@@ -14,7 +14,7 @@ use chronymon_control::report::ReferenceId;
 /// Bumped when the tables change shape, or what a column holds.  The
 /// daemon refuses a database of a later version rather than write into
 /// what it does not understand.
-pub const VERSION: i64 = 16;
+pub const VERSION: i64 = 17;
 
 /// The first schema with chronyd's log files' tables.  A database of
 /// schema 1 gains them, empty, on open: no migration but `TABLES`.
@@ -276,6 +276,11 @@ pub const APPLIANCES: i64 = 15;
 /// 15's gains them by [`APPLIANCE_TIMING_COLUMNS`].
 pub const APPLIANCE_TIMING: i64 = 16;
 
+/// The first schema with `appliance_source`, a watched appliance's NTP
+/// sources.  An older database gains it, empty, on open: no migration
+/// but `TABLES`.
+pub const APPLIANCE_SOURCES: i64 = 17;
+
 /// Schema 15's `appliance`'s new columns: NULL in a row from before.
 pub(crate) const APPLIANCE_TIMING_COLUMNS: &str = "
     ALTER TABLE appliance ADD COLUMN board_temperature REAL;
@@ -314,7 +319,7 @@ pub(crate) const CLIENTS_LOCAL: &str = "
 /// measurements, a row every poll or every few, by `at`.  Not the
 /// journal, the pool's scores, the reports or `meta`: few rows, and
 /// what tells what happened.
-pub(crate) const PRUNED: [&str; 17] = [
+pub(crate) const PRUNED: [&str; 18] = [
     "tracking",
     "source_sample",
     "source_stats",
@@ -332,6 +337,7 @@ pub(crate) const PRUNED: [&str; 17] = [
     "host_health",
     "client_counts",
     "appliance",
+    "appliance_source",
 ];
 
 /// The `meta` key of the IP-to-country database clients were last
@@ -893,6 +899,32 @@ pub(crate) const TABLES: &str = r"
         clients_v6 INTEGER
     ) STRICT;
     CREATE INDEX IF NOT EXISTS appliance_at ON appliance(at);
+
+    -- A watched appliance's NTP sources, a row a source a read, as its
+    -- ntpd's peer table (`ntpq -p`) shows them: `tally` its mark (`*`
+    -- the system peer, `o` the PPS peer, `+` a candidate, `-` an
+    -- outlier, `x` a falseticker, `#` a backup, ` ` discarded),
+    -- `remote` and `refid`, `type` (`l` local, `u` unicast, `p` pool,
+    -- `b` broadcast, `m` multicast, `s` symmetric), `since` the seconds
+    -- since its last packet, `poll` its interval in seconds, `reach` its
+    -- register as a number, and `delay`, `offset` and `jitter` in
+    -- seconds.
+    CREATE TABLE IF NOT EXISTS appliance_source (
+        at      INTEGER NOT NULL,
+        name    TEXT    NOT NULL,
+        tally   TEXT    NOT NULL,
+        remote  TEXT    NOT NULL,
+        refid   TEXT    NOT NULL,
+        stratum INTEGER,
+        type    TEXT,
+        since   INTEGER,
+        poll    INTEGER,
+        reach   INTEGER,
+        delay   REAL,
+        offset  REAL,
+        jitter  REAL
+    ) STRICT;
+    CREATE INDEX IF NOT EXISTS appliance_source_at ON appliance_source(at);
 
     -- chronyd's NTP clients from the internet by country, as of the
     -- last count, replaced each time: the country's ISO 3166-1 alpha-2

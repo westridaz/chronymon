@@ -7,13 +7,24 @@
 
 set -eu
 
+# The user both programs run as, and the database's folder, which a
+# named volume or a folder of the host's may have made root's.
+readonly RUN_AS=10001
+readonly DATA=/var/lib/chronymon
+
+if [ "$(id -u)" = 0 ]; then
+  mkdir -p "${DATA}"
+  chown -R "${RUN_AS}:${RUN_AS}" "${DATA}"
+  exec setpriv --reuid="${RUN_AS}" --regid="${RUN_AS}" --clear-groups "$0" "$@"
+fi
+
 if [ -z "${CHRONYMON_APPLIANCE:-}" ]; then
   echo "chronymon: set CHRONYMON_APPLIANCE to the appliance to watch, NAME=URL" >&2
   exit 2
 fi
 
 export CHRONYMOND_WATCH="${CHRONYMON_APPLIANCE}"
-export CHRONYMOND_DATABASE="${CHRONYMOND_DATABASE:-/var/lib/chronymon/chronymon.sqlite}"
+export CHRONYMOND_DATABASE="${CHRONYMOND_DATABASE:-${DATA}/chronymon.sqlite}"
 export CHRONYMON_WEB_DATABASE="${CHRONYMOND_DATABASE}"
 export CHRONYMON_WEB_LISTEN="${CHRONYMON_WEB_LISTEN:-0.0.0.0:8323}"
 

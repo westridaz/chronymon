@@ -921,6 +921,48 @@ fn appliance_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<ApplianceRow> {
     })
 }
 
+/// One of a watched appliance's NTP sources at one read, from
+/// `appliance_source`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ApplianceSourceRow {
+    /// Stored nanoseconds.
+    pub at: i64,
+    pub name: String,
+    pub tally: String,
+    pub remote: String,
+    pub refid: String,
+    pub stratum: Option<i64>,
+    pub kind: Option<String>,
+    pub since: Option<i64>,
+    pub poll: Option<i64>,
+    pub reach: Option<i64>,
+    pub delay: Option<f64>,
+    pub offset: Option<f64>,
+    pub jitter: Option<f64>,
+}
+
+fn appliance_source_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<ApplianceSourceRow> {
+    Ok(ApplianceSourceRow {
+        at: row.get(0)?,
+        name: row.get(1)?,
+        tally: row.get(2)?,
+        remote: row.get(3)?,
+        refid: row.get(4)?,
+        stratum: row.get(5)?,
+        kind: row.get(6)?,
+        since: row.get(7)?,
+        poll: row.get(8)?,
+        reach: row.get(9)?,
+        delay: row.get(10)?,
+        offset: row.get(11)?,
+        jitter: row.get(12)?,
+    })
+}
+
+/// `appliance_source`'s columns, in [`appliance_source_row`]'s order.
+const APPLIANCE_SOURCE_COLUMNS: &str =
+    "at, name, tally, remote, refid, stratum, type, since, poll, reach, delay, offset, jitter";
+
 /// chronyd's clients from one country, as last counted.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ClientCountryRow {
@@ -2673,6 +2715,32 @@ impl Reader {
             false,
             appliance_row,
         )
+    }
+
+    /// Every appliance's sources read in the range, oldest first.
+    pub fn appliance_sources(&self, from: f64, to: f64) -> Result<Vec<ApplianceSourceRow>> {
+        self.rows_between(
+            "appliance_source",
+            APPLIANCE_SOURCE_COLUMNS,
+            (from, to),
+            false,
+            appliance_source_row,
+        )
+    }
+
+    /// The appliance `name`'s sources as last read: none before a read.
+    pub fn latest_appliance_sources(&self, name: &str) -> Result<Vec<ApplianceSourceRow>> {
+        if !self.has_table("appliance_source")? {
+            return Ok(Vec::new());
+        }
+        let mut statement = self.connection.prepare(&format!(
+            "SELECT {APPLIANCE_SOURCE_COLUMNS} FROM appliance_source
+             WHERE name = ?1 AND at = (SELECT max(at) FROM appliance_source WHERE name = ?1)
+             ORDER BY rowid"
+        ))?;
+        Ok(statement
+            .query_map([name], appliance_source_row)?
+            .collect::<rusqlite::Result<Vec<_>>>()?)
     }
 
     /// Each appliance's newest read, by name.

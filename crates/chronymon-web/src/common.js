@@ -436,10 +436,11 @@ function applianceReadings(a) {
     { k: "clock jitter", v: ns(a.clock_jitter), hint: "ntpd's jitter: how much the clock's offsets from its reference scatter." },
     { k: "system jitter", v: ns(a.system_jitter) },
     { k: "PLL freq", v: a.pll_frequency == null ? "--" : ppm(a.pll_frequency, true) },
-    { k: "PPS-GPS", v: a.pps_gps_stddev == null ? "--" : seconds(a.pps_gps_stddev),
-      hint: "The standard deviation of the GNSS receiver's PPS against the oscillator." },
-    { k: "XO discipline", v: a.discipline == null ? "--" : `${a.discipline.toFixed(1)} %`,
-      hint: "Where the oscillator's control sits in its range." },
+    // Not on a model without a timing processor's figures, as the NTP250.
+    ...(a.pps_gps_stddev == null ? [] : [{ k: "PPS-GPS", v: seconds(a.pps_gps_stddev),
+      hint: "The standard deviation of the GNSS receiver's PPS against the oscillator." }]),
+    ...(a.discipline == null ? [] : [{ k: "XO discipline", v: `${a.discipline.toFixed(1)} %`,
+      hint: "Where the oscillator's control sits in its range." }]),
     { k: "GNSS", v: a.gnss_mode ? `${a.gnss_mode}, ${a.sats_used ?? "--"}/${a.sats_seen ?? "--"}` : "--", wide: true },
     { k: "requests", v: a.rx_rate == null ? "--" : `${a.rx_rate.toFixed(1)}/s` },
     { k: "leap", v: a.leap ?? "--" },
@@ -449,7 +450,7 @@ function applianceReadings(a) {
 
 // The pages a watched appliance fills: chronyd's sources, refclocks,
 // journal and the rest are not read.
-const WATCHED_PAGES = new Set(["/", "/gps", "/traffic", "/health"]);
+const WATCHED_PAGES = new Set(["/", "/sources", "/gps", "/traffic", "/health"]);
 
 // Keep the nav to a watched appliance's pages.
 function watchedNav() {

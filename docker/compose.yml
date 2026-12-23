@@ -11,7 +11,7 @@
 # lists must let the Docker host in.
 
 x-chronymon: &chronymon
-  image: ghcr.io/westridaz/chronymon:1.8.0
+  image: ghcr.io/westridaz/chronymon:latest
   restart: unless-stopped
   environment: &environment
     # Days of history kept; 0 keeps all.

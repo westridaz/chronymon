@@ -1,0 +1,154 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>chronymon: sources</title>
+
+<link rel="stylesheet"
+      href="https://cdn.jsdelivr.net/npm/uplot@1.6.32/dist/uPlot.min.css"
+      integrity="sha384-IfV0B7MIOYuO95kO9G5ySKPz/85zqFNOAs8iy4tkK5zd9izhJAB8b7lHrwYqqmYE"
+      crossorigin="anonymous">
+
+<link rel="stylesheet" href="/style.css">
+
+<div class="panel" id="status"><span class="muted">connecting...</span></div>
+
+<nav class="panel nav">
+  <a href="/">Live</a>
+  <a href="/sources" aria-current="page">Sources</a>
+  <a href="/gps">GPS</a>
+  <a href="/traffic">Traffic</a>
+  <a href="/health">Health</a>
+</nav>
+
+<div class="panel">
+  <div class="controls">
+    <h2 id="sources-title">Sources</h2>
+    <span class="grow"></span>
+    <span id="ranges"></span>
+  </div>
+  <div id="sources-table" style="overflow-x: auto"><span class="muted">loading...</span></div>
+  <p class="muted" id="sources-note">The appliance's ntpd's peer table, as its NTP Details page shows it, read every
+    minute.  Offsets are each source's from the appliance's clock.</p>
+</div>
+
+<div class="panel"><div id="pps-chart"></div></div>
+<div class="panel"><div id="servers-chart"></div></div>
+<div class="panel"><div id="jitter-chart"></div></div>
+<div class="panel"><div id="gpsd-chart"></div></div>
+
+<footer id="colophon"></footer>
+
+<script src="https://cdn.jsdelivr.net/npm/uplot@1.6.32/dist/uPlot.iife.min.js"
+        integrity="sha384-Gx3t0zdBAuQOuvvmaLZj7HKEiSgWTAs+VdtNY7wt19QDPTDQjFIwAuXDj0zeN00c"
+        crossorigin="anonymous"></script>
+<script src="/common.js"></script>
+<script src="/charts.js"></script>
+<script>
+"use strict";
+
+readRange(86400);
+
+const CHART_HEIGHT = 240;
+// Seconds between reads past which the lines break: the sources are
+// read every minute, so a longer gap is a time they were not.
+const GAP = 180;
+let charts = [];
+
+// What each tally says, as ntpq(1) names it, and its tone.
+const TALLIES = {
+  "*": ["system peer", "live"],
+  "o": ["PPS peer", "live"],
+  "+": ["candidate", ""],
+  "-": ["outlier", "stale"],
+  "x": ["falseticker", "down"],
+  "#": ["backup", ""],
+  ".": ["excess", ""],
+  "": ["discarded", ""],
+};
+const KINDS = { l: "local", u: "server", p: "pool", b: "broadcast", m: "multicast", s: "symmetric" };
+
+const ms = (v) => (v == null ? "--" : seconds(v));
+const signed = (v) => (v == null ? "--" : seconds(v, true));
+const octal = (v) => (v == null ? "--" : v.toString(8));
+const when = (v) => (v == null ? "--" : age(v));
+
+const isPps = (s) => /^PPS\(/.test(s.remote);
+const isGpsd = (s) => /^GPSD\(/.test(s.remote);
+const isServer = (s) => s.kind === "u";
+
+function table(d) {
+  if (!d.latest.length) {
+    return `<span class="muted">No sources read yet: chronymond reads the appliance's NTP Details page every minute.</span>`;
+  }
+  const rows = d.latest.map((s) => {
+    const [words, tone] = TALLIES[s.tally] ?? [s.tally, ""];
+    return `<tr><td><span class="pill ${tone}">${esc(words)}</span></td><td class="wrap">${esc(s.remote)}</td>` +
+      `<td>${esc(s.refid)}</td><td>${s.stratum ?? "--"}</td><td>${esc(KINDS[s.kind] ?? s.kind ?? "--")}</td>` +
+      `<td>${esc(when(s.since))}</td><td>${esc(when(s.poll))}</td><td>${esc(octal(s.reach))}</td>` +
+      `<td>${esc(ms(s.delay))}</td><td>${esc(signed(s.offset))}</td><td>${esc(ms(s.jitter))}</td></tr>`;
+  }).join("");
+  return `<table class="numbers"><thead><tr><th>State</th><th>Source</th><th>Refid</th><th>Stratum</th><th>Type</th>` +
+    `<th>Last</th><th>Poll</th><th>Reach</th><th>Delay</th><th>Offset</th><th>Jitter</th></tr></thead>` +
+    `<tbody>${rows}</tbody></table>`;
+}
+
+// The lines on one chart, each a color in the table's order, at most as
+// many as there are colors: the rest are in the table.
+function chartOf(host, title, lines, key, format, bounds) {
+  const shown = lines.filter((l) => l.t.length > 1).slice(0, SOURCE_COLORS.length);
+  if (!shown.length) {
+    $(host).closest(".panel").hidden = true;
+    return;
+  }
+  $(host).closest(".panel").hidden = false;
+  // One time axis: each line's reads put on the times of all of them,
+  // the same for every source but one added or gone in the range.
+  const read = [...new Set(shown.flatMap((l) => l.t))].sort((a, b) => a - b);
+  // A time with no values in each gap, so the lines break there.
+  const times = read.flatMap((t, i) => (i > 0 && t - read[i - 1] > GAP ? [read[i - 1] + GAP / 2, t] : [t]));
+  const data = shown.map((l) => {
+    const at = new Map(l.t.map((t, i) => [t, l[key][i]]));
+    return times.map((t) => at.get(t) ?? null);
+  });
+  const extra = lines.length > shown.length ? `, the first ${shown.length}` : "";
+  charts.push(rangeChart($(host), {
+    title: title + extra,
+    series: shown.map((l, i) => ({ label: l.remote, stroke: SOURCE_COLORS[i], width: 2, value: (u, v) => format(v) })),
+    data: [times, ...data],
+    height: CHART_HEIGHT,
+    bounds,
+    format,
+    zero: false,
+  }));
+}
+
+async function load(signal) {
+  const q = new URLSearchParams();
+  setBounds(q, rangeBounds());
+  const d = await ask("/api/appliance_sources?" + q, signal, HISTORY_TIMEOUT);
+  for (const c of charts) c.destroy();
+  charts = [];
+  $("sources-title").textContent = d.name ? `${d.name}'s sources` : "Sources";
+  $("sources-table").innerHTML = table(d);
+  if (!haveUplot) return;
+  const bounds = { from: d.from, to: d.to };
+  const byRemote = new Map(d.latest.map((s) => [s.remote, s]));
+  const of = (test) => d.lines.filter((l) => test(byRemote.get(l.remote) ?? { remote: l.remote, kind: l.kind }));
+  chartOf("pps-chart", "PPS inputs: offset", of(isPps), "offset", signed, bounds);
+  chartOf("servers-chart", "Network servers: offset", of(isServer), "offset", signed, bounds);
+  chartOf("jitter-chart", "Network servers: jitter", of(isServer), "jitter", ms, bounds);
+  chartOf("gpsd-chart", "GPSD (the receiver's time messages): offset", of(isGpsd), "offset", signed, bounds);
+}
+
+rangeControl($("ranges"), soon);
+addEventListener("resize", soon);
+content({
+  floor: 60,
+  clear(why) {
+    for (const c of charts) c.destroy();
+    charts = [];
+    showHtml($("sources-table"), `<span class="muted">${esc(why)}</span>`);
+  },
+  load,
+});
+</script>

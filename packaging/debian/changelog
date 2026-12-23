@@ -1,3 +1,17 @@
+chronymon (1.8.1-1) unstable; urgency=medium
+
+  * A Sources page for a watched appliance: its ntpd's peer table, read
+    from its NTP Details page every minute, and charts of its PPS
+    inputs', network servers' and GPSD's offsets and the servers'
+    jitter.  Schema 17.
+  * No empty Timing card, readings or charts for a model that reports
+    no timing processor's figures, as the NTP250.
+  * The Docker image gives its data folder to the user it runs as
+    itself, so a volume made by root no longer stops chronymond from
+    opening its database.  docker/compose.yml uses the latest image.
+
+ -- Fournine <westridaz@users.noreply.github.com>  Wed, 23 Dec 2026 21:30:00 +0100
+
 chronymon (1.8.0-1) unstable; urgency=medium
 
   * A dashboard of its own for a CenterClick appliance chronymond cannot

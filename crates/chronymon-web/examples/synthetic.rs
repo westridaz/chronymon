@@ -60,6 +60,7 @@ use chronymon_log::chrony_log::TrackingLine;
 use chronymon_log::schema::RefclockLock;
 use chronymon_log::schema::Tempcomp;
 use chronymon_log::schema::Trouble;
+use chronymon_log::writer::ApplianceSource;
 use chronymon_log::writer::ApplianceStatus;
 use chronymon_log::writer::Batch;
 use chronymon_log::writer::ChronydState;
@@ -461,6 +462,125 @@ const WATCHED_EVERY: i64 = 60;
 const WATCHED_LOST_AT: f64 = 0.7;
 const WATCHED_LOST_FOR: i64 = 1200;
 
+/// One of the watched appliance's NTP sources, as its peer table names
+/// it, and how it behaves.
+struct WatchedSource {
+    tally: &'static str,
+    remote: &'static str,
+    refid: &'static str,
+    stratum: i64,
+    kind: &'static str,
+    /// Seconds.
+    poll: i64,
+    /// Seconds: its delay, its mean offset and its offset's scatter.
+    delay: f64,
+    offset: f64,
+    scatter: f64,
+}
+
+/// The watched appliance's NTP sources, in its peer table's order.
+const WATCHED_SOURCES: [WatchedSource; 9] = [
+    WatchedSource {
+        tally: "x",
+        remote: "PPS(3)",
+        refid: ".HOLD.",
+        stratum: 4,
+        kind: "l",
+        poll: 16,
+        delay: 0.0,
+        offset: 22e-6,
+        scatter: 0.4e-6,
+    },
+    WatchedSource {
+        tally: "o",
+        remote: "PPS(0)",
+        refid: ".PPS.",
+        stratum: 0,
+        kind: "l",
+        poll: 16,
+        delay: 0.0,
+        offset: -0.4e-6,
+        scatter: 0.6e-6,
+    },
+    WatchedSource {
+        tally: "*",
+        remote: "GPSD(0)",
+        refid: ".GPS.",
+        stratum: 7,
+        kind: "l",
+        poll: 16,
+        delay: 0.0,
+        offset: -32.9e-3,
+        scatter: 10.0e-3,
+    },
+    WatchedSource {
+        tally: "+",
+        remote: "192.0.2.10",
+        refid: ".PSM.",
+        stratum: 1,
+        kind: "u",
+        poll: 256,
+        delay: 0.24e-3,
+        offset: -31e-6,
+        scatter: 80e-6,
+    },
+    WatchedSource {
+        tally: "+",
+        remote: "192.0.2.12",
+        refid: ".PPS.",
+        stratum: 1,
+        kind: "u",
+        poll: 256,
+        delay: 0.58e-3,
+        offset: 41e-6,
+        scatter: 40e-6,
+    },
+    WatchedSource {
+        tally: "",
+        remote: "ntppool.time.nl",
+        refid: ".POOL.",
+        stratum: 16,
+        kind: "p",
+        poll: 256,
+        delay: 0.0,
+        offset: 0.0,
+        scatter: 0.0,
+    },
+    WatchedSource {
+        tally: "+",
+        remote: "2001:db8:712:94:198:159:15",
+        refid: ".TMNL.",
+        stratum: 1,
+        kind: "u",
+        poll: 256,
+        delay: 9.7e-3,
+        offset: -0.04e-3,
+        scatter: 0.5e-3,
+    },
+    WatchedSource {
+        tally: "+",
+        remote: "198.51.100.154",
+        refid: ".TMNL.",
+        stratum: 1,
+        kind: "u",
+        poll: 256,
+        delay: 5.45e-3,
+        offset: 1.73e-3,
+        scatter: 0.11e-3,
+    },
+    WatchedSource {
+        tally: "-",
+        remote: "198.51.100.156",
+        refid: ".TMNL.",
+        stratum: 1,
+        kind: "u",
+        poll: 256,
+        delay: 5.75e-3,
+        offset: 2.09e-3,
+        scatter: 0.13e-3,
+    },
+];
+
 /// The `appliance` host: a `CenterClick` NTP390 watched alone for
 /// `hours`, as chronymond's watch mode records it.
 fn watched_appliance(
@@ -586,6 +706,26 @@ fn watched_appliance(
                 },
             )?;
             batch.gnss_satellites(when, WATCHED, &satellites)?;
+            let sources: Vec<ApplianceSource> = WATCHED_SOURCES
+                .iter()
+                .map(|w| {
+                    let pool = w.kind == "p";
+                    ApplianceSource {
+                        tally: w.tally.to_owned(),
+                        remote: w.remote.to_owned(),
+                        refid: w.refid.to_owned(),
+                        stratum: Some(w.stratum),
+                        kind: Some(w.kind.to_owned()),
+                        since: (!pool).then_some((second - start) % w.poll),
+                        poll: Some(w.poll),
+                        reach: Some(if pool { 0 } else { 0o377 }),
+                        delay: Some(w.delay),
+                        offset: Some(w.offset + 0.3 * w.scatter * wobble + noise.normal(w.scatter)),
+                        jitter: Some((w.scatter + noise.normal(w.scatter / 5.0)).abs()),
+                    }
+                })
+                .collect();
+            batch.appliance_sources(when, WATCHED, &sources)?;
             let by: Vec<GnssConstellation> = ["GPS", "Galileo", "BeiDou", "GLONASS"]
                 .iter()
                 .map(|&name| {

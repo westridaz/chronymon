@@ -184,7 +184,13 @@ Every 30 s it reads `/json`, and records
   appliance's requests are not known;
 - every minute, `gnss`, `gnss_constellation` and `gnss_satellite`
   from its receiver's fix and `sat_list`, and its place in whole
-  degrees unless the appliance hides its location (`HIDELOC`).
+  degrees unless the appliance hides its location (`HIDELOC`);
+- every minute, `appliance_source` (schema 17): its NTP sources, from
+  its NTP Details page (`/ntp`), its ntpd's peer table as `ntpq -p`
+  prints it, a row a source: its mark (system peer, PPS peer,
+  candidate, outlier, falseticker), remote, refid, stratum, type, the
+  seconds since its last packet, poll, reach, and delay, offset and
+  jitter, which the table gives in milliseconds.
 
 Every `CHRONYMOND_WATCH_CLIENTS_INTERVAL` seconds, an hour by
 default, it reads the client list, `/clientsjson`: tens of megabytes
@@ -196,7 +202,11 @@ read, and the counts come from the status alone.
 The Live page shows the appliance's status in its own groups (NTP,
 Timing, GPS, System) and charts its jitter, the PPS against the
 oscillator, its PLL frequency, the oscillator's discipline, its packet
-rates and its satellites.  GPS is the receiver page as for gpsd, with
+rates and its satellites, the Timing card and charts only on a model
+that reports them (the NTP250 does not).  Sources is its peer table,
+and charts of the PPS inputs' offsets, the network servers' offsets
+and jitter, and GPSD's offset, each source a color in the table's
+order, at most 8 a chart.  GPS is the receiver page as for gpsd, with
 no signal path, which is chronyd's; Health charts the appliance's
 temperatures, CPU and memory.
 
@@ -205,7 +215,9 @@ the published image, `ghcr.io/westridaz/chronymon`: its entrypoint
 starts both programs on the volume's database
 (`/var/lib/chronymon/chronymon.sqlite`), serving on port 8323, and the
 container stops when either does, for its restart policy to start
-both again.
+both again.  It starts as root to give that folder, whether a named
+volume or a folder of the host's made it, to uid 10001, and then runs
+both programs as that user (`setpriv`).
 
 ## GPS
 
