@@ -2005,6 +2005,16 @@ test("Appliance: Health has its pool score for each address the pool knows it by
   await expect(page.locator("#tiles")).toContainText("NTP Pool score, 2001:db8:614a:5::11");
   await expect(page.locator("#pool-chart")).toContainText("192.0.2.11");
   await expect(page.locator("#pool-chart")).toContainText("2001:db8:614a:5::11");
+  // The monitors scoring each address shown; those waiting to, folded.
+  const tables = page.locator("#pool-monitors .pool-monitors");
+  await expect(tables).toHaveCount(2);
+  await expect(tables.first().locator(":scope > table tbody tr")).toHaveCount(6);
+  const folded = tables.first().locator("details");
+  await expect(folded.locator("summary")).toHaveText("6 more, not scoring it (candidate, reserve)");
+  await expect(folded.locator("tbody tr").first()).toBeHidden();
+  await folded.locator("summary").click();
+  await expect(folded.locator("tbody tr")).toHaveCount(6);
+  await expect(folded.locator("tbody tr").first()).toBeVisible();
 });
 
 test("Appliance: a model without PTP has no PTP in its signal path", async ({ page }) => {

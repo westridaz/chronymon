@@ -126,17 +126,27 @@ const percentPrecise = (v) => (v == null ? "--" : `${(100 * v).toFixed(v > 0.999
 // Each address's monitors, a table each, headed by the address when
 // there is more than one.
 const poolMonitorTables = (pools) =>
-  pools.map((p) => poolMonitors(p, pools.length > 1 ? p.address : "")).join("");
+  `<div class="pool-monitor-tables">${pools.map((p) => poolMonitors(p, pools.length > 1 ? p.address : "")).join("")}</div>`;
+
+// The monitors whose scores count, shown: the rest, candidates and the
+// reserve, waiting to be chosen, behind a line that opens them.
+const SCORING = new Set(["active", "testing"]);
 
 function poolMonitors(p, address = "") {
   const monitors = p.monitors.filter((m) => m.type === "monitor");
   if (!monitors.length) return "";
-  const rows = monitors
-    .map((m) => `<tr><td>${esc(m.name)}</td><td>${esc(m.status)}</td><td>${m.score == null ? "--" : m.score.toFixed(1)}</td>` +
-      `<td>${m.offset == null ? "--" : esc(seconds(m.offset, true))}</td><td>${m.avg_rtt == null ? "--" : m.avg_rtt.toFixed(1) + " ms"}</td></tr>`)
-    .join("");
-  return `<h2 style="margin-top: 14px">Pool monitors${address ? `, ${esc(address)}` : ""}</h2><table class="numbers"><thead><tr><th>Monitor</th><th>Status</th>` +
-    `<th>Score</th><th>Offset</th><th>Round trip</th></tr></thead><tbody>${rows}</tbody></table>`;
+  const row = (m) => `<tr><td>${esc(m.name)}</td><td>${esc(m.status)}</td><td>${m.score == null ? "--" : m.score.toFixed(1)}</td>` +
+    `<td>${m.offset == null ? "--" : esc(seconds(m.offset, true))}</td><td>${m.avg_rtt == null ? "--" : m.avg_rtt.toFixed(1) + " ms"}</td></tr>`;
+  const head = `<thead><tr><th>Monitor</th><th>Status</th><th>Score</th><th>Offset</th><th>Round trip</th></tr></thead>`;
+  const scoring = monitors.filter((m) => SCORING.has(m.status));
+  const waiting = monitors.filter((m) => !SCORING.has(m.status));
+  const kinds = [...new Set(waiting.map((m) => m.status))].join(", ");
+  return `<div class="pool-monitors"><h2>Pool monitors${address ? `, <span class="address">${esc(address)}</span>` : ""}</h2>` +
+    `<table class="numbers">${head}<tbody>${scoring.map(row).join("")}</tbody></table>` +
+    (waiting.length
+      ? `<details><summary class="muted">${waiting.length} more, not scoring it (${esc(kinds)})</summary>` +
+        `<table class="numbers">${head}<tbody>${waiting.map(row).join("")}</tbody></table></details>`
+      : "") + `</div>`;
 }
 
 function bytes(n) {

@@ -322,8 +322,9 @@ The Health page shows the host:
   of its own so a slow site never holds up a poll; and each of the
   pool's monitors, its status, score, round trip and the offset it last
   measured (`?monitor=*`).  Kept by address (schema 18), a line an
-  address on the chart and a table of monitors each; the Prometheus
-  metrics label each by `address`.
+  address on the chart and a table of monitors each, those scoring it
+  (active, testing) shown and those waiting to (candidates, the
+  reserve) folded; the Prometheus metrics label each by `address`.
 - **Availability**: the share of the range chronyd was synchronized,
   and at stratum 1, from its tracking rows; a gap of more than five
   minutes between rows, chronymond or chronyd down, is left out rather

@@ -443,3 +443,11 @@ pre.tempcomp { margin: 0; overflow-x: auto; padding: 10px 84px 10px 12px; backgr
 .sat-meter span { display: block; height: 100%; background: var(--c); border-radius: 1px; }
 .sat-snr { font-size: 10px; color: var(--dim); font-variant-numeric: tabular-nums; }
 .sat-card.used .sat-snr { color: var(--text); font-weight: 700; }
+
+/* Health: the pool's monitors, an address's table each, side by side
+   where they fit. */
+.pool-monitor-tables { display: grid; grid-template-columns: repeat(auto-fit, minmax(440px, 1fr)); gap: 0 28px; margin-top: 14px; }
+.pool-monitors h2 { margin: 0 0 6px; }
+.pool-monitors h2 .address { text-transform: none; }
+.pool-monitors details { margin-top: 6px; }
+.pool-monitors summary { cursor: pointer; font-size: 12px; }

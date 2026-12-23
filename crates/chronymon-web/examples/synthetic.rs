@@ -720,6 +720,27 @@ fn watched_appliance(
             batch.gnss_satellites(when, WATCHED, &satellites)?;
             if (second - start) % POOL_EVERY == 0 {
                 for &(address, usual) in &WATCHED_POOL {
+                    // A few monitors scoring it, and more waiting to.
+                    let monitors: Vec<PoolMonitor> = (0..12i64)
+                        .map(|n| PoolMonitor {
+                            id: n + 1,
+                            name: format!("monitor{n:02}"),
+                            kind: "monitor".to_owned(),
+                            status: match n {
+                                0..=3 => "active",
+                                4..=5 => "testing",
+                                11 => "reserve",
+                                _ => "candidate",
+                            }
+                            .to_owned(),
+                            score: Some(20.0 - n as f64 * 0.1),
+                            avg_rtt: Some(5.0 + n as f64),
+                            at: Some(when),
+                            offset: Some((n as f64 - 6.0) * 1e-4),
+                            rtt: Some(5.0 + n as f64),
+                        })
+                        .collect();
+                    batch.pool_monitors(address, &monitors)?;
                     batch.pool_scores(
                         address,
                         &[PoolScore {
