@@ -124,11 +124,11 @@ checksum = "4e7648175b45a9a48536d676f68d918270699102aa8dab5496df06904c914600"
 
 [[package]]
 name = "chronymon"
-version = "1.6.0"
+version = "1.6.1"
 
 [[package]]
 name = "chronymon-control"
-version = "1.6.0"
+version = "1.6.1"
 dependencies = [
  "chronymon",
  "jiff",
@@ -137,14 +137,14 @@ dependencies = [
 
 [[package]]
 name = "chronymon-http"
-version = "1.6.0"
+version = "1.6.1"
 dependencies = [
  "thiserror",
 ]
 
 [[package]]
 name = "chronymon-log"
-version = "1.6.0"
+version = "1.6.1"
 dependencies = [
  "chronymon",
  "chronymon-control",
@@ -155,7 +155,7 @@ dependencies = [
 
 [[package]]
 name = "chronymon-web"
-version = "1.6.0"
+version = "1.6.1"
 dependencies = [
  "anyhow",
  "chronymon",
@@ -169,7 +169,7 @@ dependencies = [
 
 [[package]]
 name = "chronymond"
-version = "1.6.0"
+version = "1.6.1"
 dependencies = [
  "anyhow",
  "chronymon",

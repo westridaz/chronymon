@@ -322,6 +322,7 @@ pre.tempcomp { margin: 0; overflow-x: auto; padding: 10px 84px 10px 12px; backgr
 .path-summary { font-size: 12px; color: var(--dim); }
 .path-summary b { color: #7dd3fc; font-weight: 600; }
 .path-summary b.bad { color: var(--bad); }
+.path-head .tracks-toggle { margin-left: 12px; }
 .path-legend { font-size: 11px; color: var(--dim); display: flex; align-items: center; gap: 6px; }
 .path-legend .lg { display: inline-block; width: 18px; height: 0; border-top: 2px solid #38bdf8; margin-left: 8px; }
 .path-legend .lg.standby { border-top-style: dashed; opacity: 0.7; }
@@ -396,7 +397,7 @@ pre.tempcomp { margin: 0; overflow-x: auto; padding: 10px 84px 10px 12px; backgr
 .path-link.is-down .line { stroke: #64748b; stroke-dasharray: 1.5 5; opacity: 0.45; }
 .path-link.is-down .glow, .path-link.is-down .flow { display: none; }
 @keyframes path-flow { to { stroke-dashoffset: -24; } }
-@media (prefers-reduced-motion: reduce) { .path-link .flow { animation: none; } }
+.signal-path.still .path-link .flow { animation: none; }
 .gps-kiosk #path-panel { display: none; }
 .tracks-toggle { margin-left: auto; font-size: 11px; font-weight: normal; color: var(--dim); text-transform: none;
                  letter-spacing: 0; display: flex; align-items: center; gap: 4px; }

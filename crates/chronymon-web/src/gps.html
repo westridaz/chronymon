@@ -31,6 +31,7 @@
     <span class="grow"></span>
     <span class="path-legend"><i class="lg serving"></i>feeding the time <i class="lg standby"></i>measured, standing by
       <i class="lg down"></i>down</span>
+    <label class="tracks-toggle"><input type="checkbox" id="flow"> motion</label>
   </div>
   <div class="signal-path" id="signal-path"><span class="muted">loading...</span></div>
   <div class="path-detail" id="path-detail" hidden></div>
@@ -769,6 +770,23 @@ try {
 } catch {
   $("rotate").checked = true;
 }
+// Whether the time flows along the signal path's links: on unless the
+// reader turned it off here, whatever the system's reduced-motion
+// setting, as the rotation.
+const FLOW_KEY = "chronymon.gps.flow";
+try {
+  $("flow").checked = localStorage.getItem(FLOW_KEY) !== "off";
+} catch {
+  $("flow").checked = true;
+}
+const flowing = () => $("signal-path").classList.toggle("still", !$("flow").checked);
+flowing();
+$("flow").addEventListener("change", () => {
+  try {
+    localStorage.setItem(FLOW_KEY, $("flow").checked ? "on" : "off");
+  } catch {}
+  flowing();
+});
 $("rotate").addEventListener("change", () => {
   try {
     localStorage.setItem(ROTATE_KEY, $("rotate").checked ? "on" : "off");

@@ -1642,6 +1642,22 @@ test("GPS: the signal path, from the sky to the clients, a box clicked for its d
   await expect(page.locator("#path-detail")).toBeHidden();
 });
 
+test("GPS: the signal path flows, whatever reduced motion says, until turned off", async ({ browser }) => {
+  const context = await browser.newContext({ reducedMotion: "reduce" });
+  const page = await context.newPage();
+  await routeCdn(page);
+  await page.goto("/gps");
+  const flow = page.locator(".path-link.is-serving .flow").first();
+  await expect(flow).toBeAttached();
+  expect(await flow.evaluate((el) => getComputedStyle(el).animationName)).toBe("path-flow");
+  await page.locator("#flow").uncheck();
+  expect(await flow.evaluate((el) => getComputedStyle(el).animationName)).toBe("none");
+  await page.reload();
+  await expect(page.locator("#flow")).not.toBeChecked();
+  await expect(page.locator("#signal-path")).toHaveClass(/still/);
+  await context.close();
+});
+
 test("GPS: the signal map shades the sky, red where the antenna is blocked", async ({ page }) => {
   await page.goto("/gps");
   await expect(page.locator("#sky svg")).toBeVisible();

@@ -157,7 +157,8 @@ The GPS page shows gpsd's receiver (`CHRONYMOND_GPSD`):
   is serving, the path the time takes now; standing by, measured but
   not used; or down.  The time of day serves while the PPS does, as it
   numbers the seconds the pulses mark.  A box clicked shows its
-  detail.
+  detail.  A motion switch stops the flow, and is remembered; it is on
+  by default, even where the system asks for reduced motion.
 
 - **3D orbital view**: the Earth at night, the receiver on it, and
   each satellite in view where it is in space, the satellites in use
