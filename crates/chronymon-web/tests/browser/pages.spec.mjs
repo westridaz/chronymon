@@ -1624,18 +1624,19 @@ test("GPS: the signal path, from the sky to the clients, a box clicked for its d
   await page.goto("/gps");
   const path = page.locator("#signal-path");
   await expect(path.locator("#path-clock")).toBeVisible();
-  // The synthetic chronyd: PPS selected, NMEA unselectable, six servers, three shown.
+  // The synthetic chronyd: PPS selected, NMEA unselectable, six servers in one box.
   await expect(page.locator("#path-summary")).toContainText("Serving PPS");
   await expect(path.locator(".path-stage.serving")).toHaveCount(1);
   await expect(path.locator(".path-stage.serving")).toContainText("PPS");
-  await expect(path.locator(".path-more")).toHaveText("+3 more NTP servers");
-  for (const id of ["gps", "net", "ntp", "pool", "clients", "browser"]) await expect(path.locator(`#path-${id}`)).toBeVisible();
+  await expect(path.locator("#path-servers .path-row")).toHaveCount(6);
+  await expect(path.locator("#path-servers .path-value")).toHaveText("6 standing by");
+  for (const id of ["gps", "net", "servers", "ntp", "pool", "clients", "browser"]) await expect(path.locator(`#path-${id}`)).toBeVisible();
   await expect(path.locator("#path-browser")).toContainText(/clock (in step|\d)/);
   // An hour's offset for each source that has one; the servers named by where they are.
-  expect(await path.locator(".path-spark polyline").count()).toBeGreaterThanOrEqual(4);
+  expect(await path.locator(".path-spark polyline").count()).toBeGreaterThanOrEqual(1);
   await expect(path.locator("#path-net .path-title")).toContainText("Internet");
-  // A link each way per receiver, and one per output.
-  expect(await path.locator(".path-link").count()).toBe(2 * 5 + 4);
+  // A link each way per receiver (two refclocks, the servers' box), and one per output.
+  expect(await path.locator(".path-link").count()).toBe(2 * 3 + 4);
   await expect(path.locator(".path-link.is-serving").first()).toBeAttached();
   await expect(path.locator(".path-link.is-down").first()).toBeAttached();
   await path.locator("#path-clock").click();

@@ -156,8 +156,8 @@ const POOL_IN = 10;
 // and the age past which the box says how old that is.
 const CLIENTS_SPAN = 3600;
 const CLIENTS_FRESH = 600;
-// The NTP servers shown as receivers; the rest are counted in one more.
-const MOST_SERVERS = 3;
+// The NTP servers listed in their box; the rest counted in one line.
+const MOST_SERVERS = 6;
 // A link's color by what it carries.
 const LINK_COLORS = { gps: "#38bdf8", edge: "#a78bfa", net: "#94a3b8", out: "#4ade80" };
 
@@ -168,14 +168,14 @@ let pathPicked = null;
 
 // A box: its id, title, headline, lines, tone (ok, warn, bad, off), and
 // detail rows [key, value] for when it is clicked.
-function box({ id, title, value, lines = [], tone = "ok", serving = false, detail = [], kind = "", spark = "" }) {
+function box({ id, title, value, lines = [], tone = "ok", serving = false, detail = [], kind = "", spark = "", table = "" }) {
   pathBoxes[id] = { title, detail, tone };
   return `<button type="button" class="path-stage ${tone}${serving ? " serving" : ""}${kind ? ` ${kind}` : ""}` +
     `${pathPicked === id ? " picked" : ""}" id="path-${id}" data-box="${id}">` +
     (serving ? `<span class="path-serving">serving</span>` : "") +
     `<span class="path-title">${esc(title)}<i class="path-dot"></i></span>` +
     `<span class="path-value">${esc(value)}</span>` +
-    lines.map((l) => `<span class="path-line">${esc(l)}</span>`).join("") + spark + `</button>`;
+    lines.map((l) => `<span class="path-line">${esc(l)}</span>`).join("") + table + spark + `</button>`;
 }
 
 // The sparkline points per receiver: an hour, a minute each.
@@ -293,12 +293,27 @@ async function signalPath(signal, gnss) {
         ["jitter", seconds(s.stats?.standard_deviation)], ["samples", s.stats?.samples ?? "--"]],
     });
   };
-  const receivers = [
-    ...refclocks.map((s) => ({ s, html: sourceBox(s, "gps"), from: "gps" })),
-    ...shownServers.map((s) => ({ s, html: sourceBox(s, "net"), from: "net" })),
-  ];
-  const more = hiddenServers > 0
-    ? `<div class="path-more">+${hiddenServers} more NTP server${hiddenServers === 1 ? "" : "s"}</div>` : "";
+  // The NTP servers as one box: a row each, its state and offset.
+  const serverRow = (s) => {
+    const silent = !(s.stats?.samples > 0);
+    const state = !reaches(s) ? "down" : isSelected(s) ? "serving" : "standby";
+    return `<span class="path-row ${state}"><i></i><span class="n">${esc(s.name)}</span>` +
+      `<span class="o">${esc(silent ? "no samples" : seconds(s.stats?.estimated_offset, true))}</span></span>`;
+  };
+  const serversServing = servers.some(isSelected);
+  const serversBox = servers.length
+    ? box({
+      id: "servers", title: "NTP servers", kind: serversServing ? "" : servers.some(reaches) ? "standby" : "",
+      value: serversServing ? `${servers.find(isSelected).name} selected` : `${servers.filter(reaches).length} standing by`,
+      lines: hiddenServers > 0 ? [`and ${hiddenServers} more`] : [],
+      table: `<span class="path-rows">${shownServers.map(serverRow).join("")}</span>`,
+      tone: servers.some(reaches) ? "ok" : "bad", serving: serversServing,
+      detail: servers.flatMap((s) => [[s.name, `${sourceState(s)}, reach ${reach(s.report?.reachability)}, ` +
+        `${seconds(s.stats?.estimated_offset, true)} ± ${seconds(s.stats?.standard_deviation)}`]]),
+    })
+    : "";
+  const receivers = refclocks.map((s) => ({ s, html: sourceBox(s, "gps"), from: "gps" }));
+  if (serversBox) receivers.push({ s: null, html: serversBox, from: "net" });
 
   // ---- clock
   const chronyTone = !up || !synced ? "bad" : status.on_backups || t.stratum > 1 ? "warn" : "ok";
@@ -357,9 +372,9 @@ async function signalPath(signal, gnss) {
     : `<b class="bad">Not serving time</b>`) +
     ` · ${viaRef} of ${refclocks.length} refclocks · ${servers.filter(isSelected).length} of ${servers.length} NTP servers in use`;
 
-  const rows = receivers.length + (more ? 1 : 0);
+  const rows = receivers.length;
   const gpsRows = Math.max(1, refclocks.length);
-  const netRows = Math.max(1, shownServers.length + (more ? 1 : 0));
+  const netRows = 1;
   $("signal-path").style.setProperty("--rows", rows);
   $("signal-path").innerHTML =
     `<div class="path-heading" style="grid-column:1">Signals</div><div class="path-heading" style="grid-column:2">Receivers</div>` +
@@ -367,7 +382,6 @@ async function signalPath(signal, gnss) {
     `<div class="path-cell" style="grid-column:1;grid-row:2 / span ${gpsRows}">${gps}</div>` +
     (servers.length ? `<div class="path-cell" style="grid-column:1;grid-row:${2 + gpsRows} / span ${netRows}">${net}</div>` : "") +
     receivers.map((x, i) => `<div class="path-cell" style="grid-column:2;grid-row:${2 + i}">${x.html}</div>`).join("") +
-    (more ? `<div class="path-cell" style="grid-column:2;grid-row:${2 + receivers.length}">${more}</div>` : "") +
     `<div class="path-cell" style="grid-column:3;grid-row:2 / span ${rows}">${clock}</div>` +
     `<div class="path-cell path-outputs" style="grid-column:4;grid-row:2 / span ${rows}">${outputHtml}</div>` +
     `<svg class="path-links" aria-hidden="true"></svg>`;
@@ -381,8 +395,12 @@ async function signalPath(signal, gnss) {
   };
   pathLinks = [
     ...receivers.map(({ s, from }) => {
-      const kind = from === "net" ? "net" : EDGE_REFCLOCK.test(s.name) ? "edge" : "gps";
-      const st = from === "gps" && (gpsTone === "bad" || gpsTone === "off") ? "down" : linkState(s);
+      if (!s) {
+        const st = !servers.some(reaches) ? "down" : serversServing ? "serving" : "standby";
+        return [{ from, to: "servers", kind: "net", state: st }, { from: "servers", to: "clock", kind: "net", state: st }];
+      }
+      const kind = EDGE_REFCLOCK.test(s.name) ? "edge" : "gps";
+      const st = gpsTone === "bad" || gpsTone === "off" ? "down" : linkState(s);
       return [{ from, to: `src-${s.id}`, kind, state: st }, { from: `src-${s.id}`, to: "clock", kind, state: st }];
     }).flat(),
     ...outputs.map((o) => ({ from: "clock", to: o.id, kind: "out",

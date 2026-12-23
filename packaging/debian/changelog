@@ -1,3 +1,10 @@
+chronymon (1.6.3-1) unstable; urgency=medium
+
+  * The signal path shows the NTP servers in one box, a row each with
+    its offset and state, the refclocks still a box each.
+
+ -- Fournine <westridaz@users.noreply.github.com>  Wed, 23 Dec 2026 17:30:00 +0100
+
 chronymon (1.6.2-1) unstable; urgency=medium
 
   * The signal path's receivers each show their offset over the last

@@ -361,11 +361,18 @@ pre.tempcomp { margin: 0; overflow-x: auto; padding: 10px 84px 10px 12px; backgr
 .path-stage.off .path-dot, .path-stage.standby .path-dot { background: transparent; border: 1px solid #94a3b8; box-shadow: none; }
 .path-value { color: var(--text); font-size: 13px; font-weight: 700; margin-top: 3px; }
 .path-line { overflow-wrap: anywhere; }
+.path-rows { display: flex; flex-direction: column; gap: 2px; margin-top: 4px; }
+.path-row { display: grid; grid-template-columns: 8px minmax(0, 1fr) auto; gap: 7px; align-items: center; }
+.path-row i { width: 6px; height: 6px; border-radius: 50%; border: 1px solid #94a3b8; }
+.path-row.serving i { background: #38bdf8; border-color: #38bdf8; box-shadow: 0 0 5px #38bdf8; }
+.path-row.down i { border-color: var(--bad); }
+.path-row.serving .n { color: var(--text); font-weight: 600; }
+.path-row .n { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.path-row .o { font-variant-numeric: tabular-nums; }
 .path-spark { display: block; width: 100%; height: 20px; margin-top: 5px; overflow: visible; }
 .path-spark line { stroke: rgba(148, 163, 255, 0.18); stroke-width: 1; vector-effect: non-scaling-stroke; }
 .path-spark polyline { fill: none; stroke: var(--c); stroke-width: 1.4; vector-effect: non-scaling-stroke;
                        stroke-linejoin: round; filter: drop-shadow(0 0 3px var(--c)); }
-.path-more { font-size: 11px; color: #64748b; padding-left: 4px; }
 .path-clock { align-items: center; text-align: center; padding: 14px 12px; width: 100%; max-width: 230px; margin: 0 auto; border: 1.5px solid #38bdf8;
               box-shadow: 0 0 22px rgba(56, 189, 248, 0.3), inset 0 0 16px rgba(56, 189, 248, 0.08); }
 .path-clock.warn { border-color: var(--warn); box-shadow: 0 0 18px color-mix(in srgb, var(--warn) 30%, transparent); }
