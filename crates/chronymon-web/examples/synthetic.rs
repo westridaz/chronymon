@@ -58,6 +58,7 @@ use chronymon_log::chrony_log::TrackingLine;
 use chronymon_log::schema::RefclockLock;
 use chronymon_log::schema::Tempcomp;
 use chronymon_log::schema::Trouble;
+use chronymon_log::writer::ApplianceStatus;
 use chronymon_log::writer::Batch;
 use chronymon_log::writer::ChronydState;
 use chronymon_log::writer::ClientCountry;
@@ -141,6 +142,18 @@ const CLIENT_COUNTRIES: [(&str, u64); 16] = [
     ("CN", 50),
     ("BR", 45),
     ("JP", 45),
+];
+
+/// Seconds between the appliances' reads.
+const APPLIANCES_EVERY: i64 = 60;
+
+/// The other NTP servers on the network, `CenterClick` appliances, named
+/// as chronyd's sources for them: name, model, requests a second, mean
+/// signal.
+const APPLIANCES: [(&str, &str, f64, f64); 3] = [
+    ("ntp1.example.net", "NTP390", 22.0, 44.0),
+    ("ntp2.example.org", "NTP370", 9.0, 38.0),
+    ("ntp4.example.net", "NTP250", 3.0, 41.0),
 ];
 
 /// The synthetic receiver's place, whole degrees: the Netherlands.
@@ -750,6 +763,43 @@ fn main() -> Result<(), Box<dyn Error>> {
                     &countries,
                     "DBIP-Country-Lite, built 2026-12-01",
                 )?;
+            }
+            if (second - start) % APPLIANCES_EVERY == 0 {
+                let phase = (second - start) as f64 / 86_400.0 * std::f64::consts::TAU;
+                for (n, &(name, model, rate, snr)) in APPLIANCES.iter().enumerate() {
+                    let wobble = (phase + n as f64).sin();
+                    // The NTP370's antenna loses its view for a while
+                    // in the afternoon, and it steps down to stratum 2.
+                    let lost = n == 1 && (0.58..0.6).contains(&(phase / std::f64::consts::TAU));
+                    batch.appliance(
+                        at(second).expect("in range"),
+                        &ApplianceStatus {
+                            name: name.to_owned(),
+                            model: Some(model.to_owned()),
+                            version: Some("2.28.4".to_owned()),
+                            uptime: Some(second - start + 900_000),
+                            status: Some(if lost { "no-gps" } else { "good" }.to_owned()),
+                            stratum: Some(if lost { 2 } else { 1 }),
+                            leap: Some("none".to_owned()),
+                            clock_jitter: Some(1.5e-6 + 0.5e-6 * wobble),
+                            system_jitter: Some(2.0e-6 + 0.8e-6 * wobble),
+                            pll_frequency: Some(-20.0 + n as f64 * 7.0 + 0.3 * wobble),
+                            rx_rate: Some(rate * (1.0 + 0.3 * (phase - 1.2).sin())),
+                            tx_rate: Some(rate * (1.0 + 0.3 * (phase - 1.2).sin())),
+                            clients: Some((rate * 40.0) as i64),
+                            gnss_mode: Some("3d-fix".to_owned()),
+                            sats_seen: Some(26 + n as i64),
+                            sats_used: Some(if lost { 0 } else { 14 + (3.0 * wobble) as i64 }),
+                            snr_mean: Some(snr + 2.0 * wobble),
+                            temperature: Some(42.0 + n as f64 * 3.0 + 2.0 * wobble),
+                            power: Some(11.8),
+                            cpu: Some(0.05 + 0.02 * wobble),
+                            memory_used: Some(240.0),
+                            memory_total: Some(512.0),
+                            ..ApplianceStatus::default()
+                        },
+                    )?;
+                }
             }
             if (second - start) % POOL_EVERY == 0 {
                 let fraction = (second - start) as f64 / span as f64;

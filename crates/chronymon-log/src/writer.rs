@@ -164,6 +164,44 @@ pub struct HostHealth {
     pub tx_bytes: u64,
 }
 
+/// One read of an appliance's status, as `appliance` holds it: what it
+/// said, or why it could not be read.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ApplianceStatus {
+    pub name: String,
+    pub error: Option<String>,
+    pub model: Option<String>,
+    pub version: Option<String>,
+    /// Seconds.
+    pub uptime: Option<i64>,
+    pub status: Option<String>,
+    pub stratum: Option<i64>,
+    pub leap: Option<String>,
+    /// Seconds.
+    pub clock_jitter: Option<f64>,
+    pub system_jitter: Option<f64>,
+    /// ppm.
+    pub pll_frequency: Option<f64>,
+    /// Packets a second.
+    pub rx_rate: Option<f64>,
+    pub tx_rate: Option<f64>,
+    pub clients: Option<i64>,
+    pub gnss_mode: Option<String>,
+    pub sats_seen: Option<i64>,
+    pub sats_used: Option<i64>,
+    /// dB-Hz.
+    pub snr_mean: Option<f64>,
+    /// Degrees Celsius.
+    pub temperature: Option<f64>,
+    /// Volts.
+    pub power: Option<f64>,
+    /// A share, 0 to 1.
+    pub cpu: Option<f64>,
+    /// MiB.
+    pub memory_used: Option<f64>,
+    pub memory_total: Option<f64>,
+}
+
 /// chronyd's clients from one country, as `client_country` holds them.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ClientCountry {
@@ -661,6 +699,44 @@ impl Batch<'_> {
 
     /// Record chronyd's client log as counted at `at`, and its busiest
     /// clients in place of those recorded before.
+    /// Record a read of an appliance's status at `at`.
+    pub fn appliance(&self, at: Timestamp, a: &ApplianceStatus) -> Result<()> {
+        self.connection.execute(
+            "INSERT INTO appliance (at, name, error, model, version, uptime, status, stratum, leap,
+                 clock_jitter, system_jitter, pll_frequency, rx_rate, tx_rate, clients, gnss_mode,
+                 sats_seen, sats_used, snr_mean, temperature, power, cpu, memory_used, memory_total)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17,
+                 ?18, ?19, ?20, ?21, ?22, ?23, ?24)",
+            params![
+                to_stored(at)?,
+                a.name,
+                a.error,
+                a.model,
+                a.version,
+                a.uptime,
+                a.status,
+                a.stratum,
+                a.leap,
+                a.clock_jitter,
+                a.system_jitter,
+                a.pll_frequency,
+                a.rx_rate,
+                a.tx_rate,
+                a.clients,
+                a.gnss_mode,
+                a.sats_seen,
+                a.sats_used,
+                a.snr_mean,
+                a.temperature,
+                a.power,
+                a.cpu,
+                a.memory_used,
+                a.memory_total
+            ],
+        )?;
+        Ok(())
+    }
+
     /// Replace the clients by country with `countries`, counted at `at`
     /// by the database `source` describes.
     pub fn client_countries(
@@ -1297,6 +1373,7 @@ mod tests {
     use chronymon_control::report::SourceState;
 
     use super::*;
+    use crate::schema::APPLIANCES;
     use crate::schema::COUNTRIES;
     use crate::schema::GNSS;
     use crate::schema::HEALTH;
@@ -1665,6 +1742,54 @@ mod tests {
         };
         // The journal is kept.
         assert_eq!((count("host_health"), count("event")), (2, 1));
+        let _ = std::fs::remove_dir_all(&directory);
+    }
+
+    #[test]
+    fn adds_appliances_to_schema_14() {
+        let directory =
+            std::env::temp_dir().join(format!("chronymon-log-v14-{}", std::process::id()));
+        std::fs::create_dir_all(&directory).expect("a directory");
+        let path = directory.join("test.sqlite");
+        let _ = std::fs::remove_file(&path);
+        {
+            let log = Log::open(&path).expect("created");
+            log.connection
+                .execute_batch(
+                    "DROP TABLE appliance;
+                     UPDATE meta SET value = '14' WHERE key = 'schema_version';",
+                )
+                .expect("downgraded");
+        }
+        let mut log = Log::open(&path).expect("migrated");
+        assert_eq!(schema_version(&log), VERSION);
+        const { assert!(VERSION >= APPLIANCES) };
+        let at = Timestamp::from_second(1_800_000_000).expect("a time");
+        log.write(|batch| {
+            batch.appliance(
+                at,
+                &ApplianceStatus {
+                    name: "ntp1".to_owned(),
+                    model: Some("NTP390".to_owned()),
+                    stratum: Some(1),
+                    ..ApplianceStatus::default()
+                },
+            )?;
+            batch.appliance(
+                at,
+                &ApplianceStatus {
+                    name: "ntp2".to_owned(),
+                    error: Some("timed out".to_owned()),
+                    ..ApplianceStatus::default()
+                },
+            )
+        })
+        .expect("written");
+        let count: i64 = log
+            .connection
+            .query_row("SELECT count(*) FROM appliance", [], |row| row.get(0))
+            .expect("counted");
+        assert_eq!(count, 2);
         let _ = std::fs::remove_dir_all(&directory);
     }
 

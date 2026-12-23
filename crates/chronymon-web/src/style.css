@@ -322,6 +322,17 @@ pre.tempcomp { margin: 0; overflow-x: auto; padding: 10px 84px 10px 12px; backgr
 .path-summary { font-size: 12px; color: var(--dim); }
 .path-summary b { color: #7dd3fc; font-weight: 600; }
 .path-summary b.bad { color: var(--bad); }
+/* Servers: a card a server, side by side. */
+.server-cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 12px; margin-bottom: 10px; }
+.server-card { border: 1px solid var(--line); border-top: 3px solid var(--c); border-radius: 6px; padding: 10px 12px;
+               background: var(--bg); }
+.server-head { display: flex; align-items: center; gap: 8px; }
+.server-name { font-weight: 700; font-size: 15px; color: var(--text); flex: 1; overflow: hidden; text-overflow: ellipsis; }
+.server-model { color: var(--dim); font-size: 12px; margin: 2px 0 8px; }
+.server-card dl { display: grid; grid-template-columns: auto 1fr; gap: 3px 12px; margin: 0; font-size: 12px; }
+.server-card dt { color: var(--dim); }
+.server-card dd { margin: 0; text-align: right; font-variant-numeric: tabular-nums; color: var(--text); }
+.server-card dd.wrap { text-align: left; overflow-wrap: anywhere; grid-column: 1 / -1; color: var(--bad); }
 .path-head .tracks-toggle { margin-left: 12px; }
 .path-legend { font-size: 11px; color: var(--dim); display: flex; align-items: center; gap: 6px; }
 .path-legend .lg { display: inline-block; width: 18px; height: 0; border-top: 2px solid #38bdf8; margin-left: 8px; }

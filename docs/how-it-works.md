@@ -143,6 +143,23 @@ so on a busy server it is the recent clients, not all of them.  The
 Traffic page shows them.  Over UDP chronyd refuses `clients`, and
 nothing is counted.
 
+## Servers
+
+The Servers page puts this server beside the other NTP servers on the
+network that chronymond cannot run on: appliances whose status it
+reads over HTTP every minute (`CHRONYMOND_APPLIANCES`, `NAME=URL`).
+CenterClick's NTP appliances serve it at `/json`: model and software,
+NTP status, stratum, clock and system jitter, PLL frequency, packet
+rates, clients tracked, GNSS fix, satellites and mean signal,
+temperature (Fahrenheit converted where the appliance shows it) and
+uptime, a row a read in `appliance` (schema 15), with the reason when
+a read fails.  A card each, and charts of requests, satellites used,
+signal and temperature for them all, averaged onto one grid.  An
+appliance named as chronyd's source for it (or by the first part of
+the source's name) also shows chronyd's offset of it, against this
+server's clock: the check none of them can make alone, charted over
+the range.
+
 ## GPS
 
 The GPS page shows gpsd's receiver (`CHRONYMOND_GPSD`):

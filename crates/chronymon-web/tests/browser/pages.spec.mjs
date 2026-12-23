@@ -11,6 +11,7 @@ const PAGES = [
   { path: "/", name: "Live" },
   { path: "/sources", name: "Sources" },
   { path: "/gps", name: "GPS" },
+  { path: "/servers", name: "Servers" },
   { path: "/traffic", name: "Traffic" },
   { path: "/health", name: "Health" },
   { path: "/refclocks", name: "Refclocks" },
@@ -1600,6 +1601,20 @@ test("Public view: clients masked, the LAN's left out, no database path", async 
   }
   // Countries are counts, not addresses: still shown.
   await expect(page.locator("#countries-table tbody tr").first()).toContainText("Netherlands");
+});
+
+test("Servers: this server and each appliance side by side, an appliance's offset from chronyd", async ({ page }) => {
+  await page.goto("/servers");
+  const cards = page.locator("#server-cards .server-card");
+  // This server, and the synthetic NTP390, NTP370 and NTP250.
+  await expect(cards).toHaveCount(4);
+  await expect(cards.nth(1)).toContainText("NTP390");
+  await expect(cards.nth(3)).toContainText("NTP250");
+  // Named as chronyd's sources for them: their offsets are chronyd's.
+  await expect(cards.nth(1)).toContainText(/offset here\s*[+-]\d/);
+  for (const chart of ["served-chart", "offset-chart", "sats-chart", "snr-chart", "temperature-chart"]) {
+    await expect(page.locator(`#${chart} .uplot`)).toHaveCount(1);
+  }
 });
 
 test("GPS: the orbits, the sky and a card per satellite", async ({ page }) => {

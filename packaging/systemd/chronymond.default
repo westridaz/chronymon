@@ -61,6 +61,14 @@
 # default.
 #CHRONYMOND_GEOIP=/var/lib/chronymon/dbip-country-lite.mmdb
 
+# Other NTP servers on the network to read the status of over HTTP, for
+# the Servers page: CenterClick's NTP appliances (NTP200/250, NTP220/270,
+# NTP320/370/390), whose web view's "System JSON" is at /json.
+# NAME=URL, comma-separated; a NAME the same as chronyd's source for the
+# appliance puts chronyd's offset of it beside it.  Read every minute.
+# Their HTTP access list must let this host in.  None by default.
+#CHRONYMOND_APPLIANCES=ntp1=http://ntp1,ntp2=http://ntp2,ntp3=http://ntp3
+
 # Seconds between counts of chronyd's client log (`clients`): its NTP
 # clients, by IP version, those active within as long, and the
 # busiest, on the Traffic page.  0 counts none.

@@ -50,6 +50,9 @@ const HEALTH: &str = include_str!("health.html");
 /// The GPS receiver: its fix, its satellites in their orbits and in the
 /// sky, and their signals.
 const GPS: &str = include_str!("gps.html");
+
+/// This server and the other NTP servers chronymond reads, side by side.
+const SERVERS: &str = include_str!("servers.html");
 /// One screen for an unattended display: the clock's state in large
 /// type and its history, with nothing to click; or other pages in turn.
 const KIOSK: &str = include_str!("kiosk.html");
@@ -207,6 +210,7 @@ fn main() -> Result<()> {
             "/traffic" => Response::ok(HTML, TRAFFIC.to_owned()),
             "/health" => Response::ok(HTML, HEALTH.to_owned()),
             "/gps" => Response::ok(HTML, GPS.to_owned()),
+            "/servers" => Response::ok(HTML, SERVERS.to_owned()),
             "/kiosk" => Response::ok(HTML, KIOSK_SERVED.clone()),
             "/style.css" => Response::ok(CSS, STYLE.to_owned()),
             "/common.js" => Response::ok(JAVASCRIPT, COMMON.to_owned()),
@@ -229,6 +233,7 @@ fn main() -> Result<()> {
             "/api/sky" => json(health::sky(database, query)),
             "/api/skymask" => json(health::sky_mask(database, query)),
             "/api/satellite" => json(health::satellite(database, query)),
+            "/api/appliances" => json(health::appliances(database, query)),
             "/metrics" => match metrics::metrics(database) {
                 Ok(text) => Response::ok(PROMETHEUS, text),
                 Err(e) => Response {

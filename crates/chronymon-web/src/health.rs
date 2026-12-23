@@ -4,6 +4,7 @@
 //! bytes sent and received, by its rate, as `/api/traffic` does.
 
 use crate::viewer::masked;
+use chronymon_log::reader::ApplianceRow;
 use std::path::Path;
 
 use anyhow::Result;
@@ -370,6 +371,75 @@ pub(crate) fn satellite(path: &Path, query: &str) -> Result<Value> {
             "elevation": thinned.iter().map(|r| r.elevation).collect::<Vec<_>>(),
             "used": thinned.iter().map(|r| r.used).collect::<Vec<_>>(),
         }))
+    })
+}
+
+/// A count as a chart's value.
+#[expect(clippy::cast_precision_loss, reason = "small counts")]
+fn counted(v: Option<i64>) -> Option<f64> {
+    v.map(|v| v as f64)
+}
+
+/// The most points sent for each appliance's history.
+const MOST_APPLIANCE_POINTS: usize = 1_500;
+
+/// `/api/appliances?from=&to=`: the other NTP servers chronymond reads,
+/// each with its newest read and its history over the range, thinned to
+/// at most [`MOST_APPLIANCE_POINTS`].
+pub(crate) fn appliances(path: &Path, query: &str) -> Result<Value> {
+    let (from, to) = range(query)?;
+    api::read_database(path, |reader| {
+        let rows = reader.appliances(from, to)?;
+        let appliances: Vec<Value> = reader
+            .latest_appliances()?
+            .into_iter()
+            .map(|latest| {
+                let mine: Vec<&ApplianceRow> = rows
+                    .iter()
+                    .filter(|r| r.name == latest.name && r.error.is_none())
+                    .collect();
+                let thinned = thinned_to(&mine, MOST_APPLIANCE_POINTS);
+                let series = |f: fn(&ApplianceRow) -> Option<f64>| {
+                    thinned.iter().map(|r| f(r)).collect::<Vec<_>>()
+                };
+                json!({
+                    "name": latest.name,
+                    "at": seconds(latest.at),
+                    "error": latest.error,
+                    "model": latest.model,
+                    "version": latest.version,
+                    "uptime": latest.uptime,
+                    "status": latest.status,
+                    "stratum": latest.stratum,
+                    "leap": latest.leap,
+                    "clock_jitter": latest.clock_jitter,
+                    "system_jitter": latest.system_jitter,
+                    "pll_frequency": latest.pll_frequency,
+                    "rx_rate": latest.rx_rate,
+                    "tx_rate": latest.tx_rate,
+                    "clients": latest.clients,
+                    "gnss_mode": latest.gnss_mode,
+                    "sats_seen": latest.sats_seen,
+                    "sats_used": latest.sats_used,
+                    "snr_mean": latest.snr_mean,
+                    "temperature": latest.temperature,
+                    "power": latest.power,
+                    "cpu": latest.cpu,
+                    "memory_used": latest.memory_used,
+                    "memory_total": latest.memory_total,
+                    "series": {
+                        "t": thinned.iter().map(|r| seconds(r.at)).collect::<Vec<_>>(),
+                        "rx_rate": series(|r| r.rx_rate),
+                        "sats_used": series(|r| counted(r.sats_used)),
+                        "snr_mean": series(|r| r.snr_mean),
+                        "temperature": series(|r| r.temperature),
+                        "clock_jitter": series(|r| r.clock_jitter),
+                        "stratum": series(|r| counted(r.stratum)),
+                    },
+                })
+            })
+            .collect();
+        Ok(json!({ "from": from, "to": to, "appliances": appliances }))
     })
 }
 

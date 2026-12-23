@@ -28,6 +28,8 @@ use signal_hook::consts::SIGINT;
 use signal_hook::consts::SIGTERM;
 use signal_hook::iterator::Signals;
 
+use crate::appliances::Appliance;
+use crate::appliances::Appliances;
 use crate::clients::Clients;
 use crate::clock::Reading;
 use crate::clock::Steps;
@@ -45,6 +47,7 @@ use crate::pps::Device as PpsDevice;
 use crate::pps::Pps;
 use crate::retention::Retention;
 
+mod appliances;
 mod clients;
 mod clock;
 mod collect;
@@ -160,6 +163,14 @@ struct Cli {
     /// default, and nothing is fetched.
     #[arg(long, env = "CHRONYMOND_POOL_ADDRESS")]
     pool_address: Option<IpAddr>,
+
+    /// Other NTP servers to read the status of over HTTP, `CenterClick`'s
+    /// NTP appliances: `NAME=URL`, comma-separated, such as
+    /// `ntp1=http://10.0.50.11,ntp2=http://10.0.50.12`; a name the same
+    /// as chronyd's source for it puts its offset beside it.  None by
+    /// default.
+    #[arg(long, env = "CHRONYMOND_APPLIANCES", value_delimiter = ',')]
+    appliances: Vec<Appliance>,
 
     /// The GPS receiver's place, `LATITUDE,LONGITUDE` in degrees, for
     /// the GPS page's orbits when gpsd's TPVs give none.  Kept rounded
@@ -330,6 +341,8 @@ struct Daemon<'a> {
     health: Health,
     /// The NTP Pool's score, if asked for.
     pool: Option<Pool>,
+    /// The other NTP servers' status, if any are named.
+    appliances: Option<Appliances>,
     /// The days of measurements kept.
     retention: Retention,
     /// The clock's steps, told from its readings poll to poll.
@@ -464,6 +477,9 @@ impl Daemon<'_> {
             if let Some(pool) = &self.pool {
                 pool.poll(batch)?;
             }
+            if let Some(appliances) = &self.appliances {
+                appliances.poll(batch)?;
+            }
             self.retention.poll(batch, at)?;
             let now: Vec<Trouble> = self
                 .pps
@@ -547,6 +563,14 @@ fn run(cli: &Cli) -> Result<()> {
         None => None,
     };
 
+    let appliances = if cli.appliances.is_empty() {
+        None
+    } else {
+        let names: Vec<&str> = cli.appliances.iter().map(Appliance::name).collect();
+        eprintln!("chronymond: reading the status of {}", names.join(", "));
+        Some(Appliances::start(cli.appliances.clone()).context("starting the appliances thread")?)
+    };
+
     let (stop, stopped) = mpsc::channel();
     let mut signals = Signals::new([SIGTERM, SIGINT]).context("watching for signals")?;
     thread::Builder::new()
@@ -592,6 +616,7 @@ fn run(cli: &Cli) -> Result<()> {
         clients: Clients::new(Duration::from_secs(cli.clients_interval), geoip),
         health: Health::new(health::Sources::default()),
         pool,
+        appliances,
         retention: Retention::new(cli.retention_days),
         steps: Steps::default(),
         state: None,

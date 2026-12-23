@@ -826,6 +826,66 @@ pub struct SkyCell {
     pub unheard: i64,
 }
 
+/// One read of an appliance's status, as [`Reader::appliances`] gives
+/// it; the fields as `appliance` holds them.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ApplianceRow {
+    /// Stored nanoseconds.
+    pub at: i64,
+    pub name: String,
+    pub error: Option<String>,
+    pub model: Option<String>,
+    pub version: Option<String>,
+    pub uptime: Option<i64>,
+    pub status: Option<String>,
+    pub stratum: Option<i64>,
+    pub leap: Option<String>,
+    pub clock_jitter: Option<f64>,
+    pub system_jitter: Option<f64>,
+    pub pll_frequency: Option<f64>,
+    pub rx_rate: Option<f64>,
+    pub tx_rate: Option<f64>,
+    pub clients: Option<i64>,
+    pub gnss_mode: Option<String>,
+    pub sats_seen: Option<i64>,
+    pub sats_used: Option<i64>,
+    pub snr_mean: Option<f64>,
+    pub temperature: Option<f64>,
+    pub power: Option<f64>,
+    pub cpu: Option<f64>,
+    pub memory_used: Option<f64>,
+    pub memory_total: Option<f64>,
+}
+
+fn appliance_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<ApplianceRow> {
+    Ok(ApplianceRow {
+        at: row.get(0)?,
+        name: row.get(1)?,
+        error: row.get(2)?,
+        model: row.get(3)?,
+        version: row.get(4)?,
+        uptime: row.get(5)?,
+        status: row.get(6)?,
+        stratum: row.get(7)?,
+        leap: row.get(8)?,
+        clock_jitter: row.get(9)?,
+        system_jitter: row.get(10)?,
+        pll_frequency: row.get(11)?,
+        rx_rate: row.get(12)?,
+        tx_rate: row.get(13)?,
+        clients: row.get(14)?,
+        gnss_mode: row.get(15)?,
+        sats_seen: row.get(16)?,
+        sats_used: row.get(17)?,
+        snr_mean: row.get(18)?,
+        temperature: row.get(19)?,
+        power: row.get(20)?,
+        cpu: row.get(21)?,
+        memory_used: row.get(22)?,
+        memory_total: row.get(23)?,
+    })
+}
+
 /// chronyd's clients from one country, as last counted.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ClientCountryRow {
@@ -2565,6 +2625,37 @@ impl Reader {
                     unheard: row.get(4)?,
                 })
             })?
+            .collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+
+    /// The appliances' reads from `from` to `to`, unix seconds, oldest
+    /// first.
+    pub fn appliances(&self, from: f64, to: f64) -> Result<Vec<ApplianceRow>> {
+        self.rows_between(
+            "appliance",
+            "at, name, error, model, version, uptime, status, stratum, leap, clock_jitter,
+             system_jitter, pll_frequency, rx_rate, tx_rate, clients, gnss_mode, sats_seen,
+             sats_used, snr_mean, temperature, power, cpu, memory_used, memory_total",
+            (from, to),
+            false,
+            appliance_row,
+        )
+    }
+
+    /// Each appliance's newest read, by name.
+    pub fn latest_appliances(&self) -> Result<Vec<ApplianceRow>> {
+        if !self.has_table("appliance")? {
+            return Ok(Vec::new());
+        }
+        let mut statement = self.connection.prepare(
+            "SELECT at, name, error, model, version, uptime, status, stratum, leap, clock_jitter,
+                 system_jitter, pll_frequency, rx_rate, tx_rate, clients, gnss_mode, sats_seen,
+                 sats_used, snr_mean, temperature, power, cpu, memory_used, memory_total
+             FROM appliance a WHERE at = (SELECT max(at) FROM appliance b WHERE b.name = a.name)
+             ORDER BY name",
+        )?;
+        Ok(statement
+            .query_map([], appliance_row)?
             .collect::<rusqlite::Result<Vec<_>>>()?)
     }
 

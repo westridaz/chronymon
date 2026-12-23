@@ -1,0 +1,228 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>chronymon: servers</title>
+
+<link rel="stylesheet"
+      href="https://cdn.jsdelivr.net/npm/uplot@1.6.32/dist/uPlot.min.css"
+      integrity="sha384-IfV0B7MIOYuO95kO9G5ySKPz/85zqFNOAs8iy4tkK5zd9izhJAB8b7lHrwYqqmYE"
+      crossorigin="anonymous">
+
+<link rel="stylesheet" href="/style.css">
+
+<div class="panel" id="status"><span class="muted">connecting...</span></div>
+
+<nav class="panel nav">
+  <a href="/">Live</a>
+  <a href="/sources">Sources</a>
+  <a href="/gps">GPS</a>
+  <a href="/servers" aria-current="page">Servers</a>
+  <a href="/traffic">Traffic</a>
+  <a href="/health">Health</a>
+  <a href="/refclocks">Refclocks</a>
+  <a href="/temperature">Temperature</a>
+  <a href="/journal">Journal</a>
+  <a href="/distribution">Distribution</a>
+</nav>
+
+<div class="panel">
+  <div class="controls">
+    <h2>NTP servers</h2>
+    <span class="grow"></span>
+    <span id="ranges"></span>
+  </div>
+  <div class="server-cards" id="server-cards"><span class="muted">loading...</span></div>
+  <p class="muted">This server and the appliances chronymond reads (CHRONYMOND_APPLIANCES), side by side.  An
+    appliance's offset is chronyd's measurement of it as a source, against this server's clock: the
+    one check none of them can make alone.</p>
+</div>
+
+<div class="panel"><div id="served-chart"></div></div>
+<div class="panel"><div id="offset-chart"></div></div>
+<div class="panel"><div id="sats-chart"></div></div>
+<div class="panel"><div id="snr-chart"></div></div>
+<div class="panel"><div id="temperature-chart"></div></div>
+
+<footer id="colophon"></footer>
+
+<script src="https://cdn.jsdelivr.net/npm/uplot@1.6.32/dist/uPlot.iife.min.js"
+        integrity="sha384-Gx3t0zdBAuQOuvvmaLZj7HKEiSgWTAs+VdtNY7wt19QDPTDQjFIwAuXDj0zeN00c"
+        crossorigin="anonymous"></script>
+<script src="/common.js"></script>
+<script src="/charts.js"></script>
+<script>
+"use strict";
+
+readRange(86400);
+
+const CHART_HEIGHT = 220;
+// Buckets across the range every series is averaged onto, so one chart
+// can draw servers read at different times.
+const GRID = 240;
+// The longest run of empty buckets bridged, as a series read less often
+// than the grid has between its reads.
+const BRIDGE = 4;
+// A server's color, in a fixed order checked for color-blind readers:
+// this one first, then the appliances as named.
+const SERVER_COLORS = ["#3b9fe0", "#22a356", "#e45aa0", "#b89a1a", "#9a7cf0", "#e0702a"];
+// An appliance's read older than this, s, is stale.
+const STALE = 300;
+let charts = [];
+
+const whole = (v) => (v == null ? "--" : Math.round(v).toLocaleString());
+const perSecond = (v) => (v == null ? "--" : `${v.toFixed(1)}/s`);
+const dbhz = (v) => (v == null ? "--" : `${v.toFixed(1)} dB-Hz`);
+const celsius = (v) => (v == null ? "--" : `${v.toFixed(1)} °C`);
+const uptime = (s) => (s == null ? "--" : age(s));
+
+// `t`, `v` averaged onto the range's grid: each bucket the mean of the
+// values in it, null where there are none.
+function onGrid(bounds, t, v) {
+  const width = (bounds.to - bounds.from) / GRID;
+  const sums = new Array(GRID).fill(0);
+  const counts = new Array(GRID).fill(0);
+  t.forEach((at, i) => {
+    const b = Math.floor((at - bounds.from) / width);
+    if (b < 0 || b >= GRID || v[i] == null) return;
+    sums[b] += v[i];
+    counts[b] += 1;
+  });
+  const means = sums.map((s, i) => (counts[i] ? s / counts[i] : null));
+  // A series read less often than the grid leaves buckets between its
+  // reads empty: bridge gaps up to BRIDGE buckets, so it is a line, and
+  // leave longer ones, where it was not read.
+  let last = -1;
+  means.forEach((v, i) => {
+    if (v == null) return;
+    if (last >= 0 && i - last > 1 && i - last <= BRIDGE) {
+      for (let j = last + 1; j < i; j++) means[j] = means[last] + ((v - means[last]) * (j - last)) / (i - last);
+    }
+    last = i;
+  });
+  return means;
+}
+const grid = (bounds) => {
+  const width = (bounds.to - bounds.from) / GRID;
+  return Array.from({ length: GRID }, (_, i) => bounds.from + (i + 0.5) * width);
+};
+
+// chronyd's source for an appliance: by the same name, or by a name
+// that begins with it (ntp1 for ntp1.fournine.ltd).
+const sourceFor = (sources, name) =>
+  sources.find((s) => s.name === name) ??
+  sources.find((s) => s.name.split(".")[0] === name.split(".")[0]);
+
+// A card: its title and model, a status pill, and rows [key, value].
+function card({ name, model, tone, pill, rows, color }) {
+  return `<div class="server-card" style="--c:${color}"><div class="server-head">` +
+    `<span class="server-name">${esc(name)}</span><span class="pill ${tone}">${esc(pill)}</span></div>` +
+    `<div class="server-model">${esc(model)}</div><dl>` +
+    rows.map(([k, v, cls]) => `<dt>${esc(k)}</dt><dd${cls ? ` class="${cls}"` : ""}>${esc(String(v ?? "--"))}</dd>`).join("") +
+    `</dl></div>`;
+}
+
+const statusTone = (s) => (s === "good" ? "live" : s == null ? "down" : "stale");
+
+async function load(signal) {
+  const q = new URLSearchParams();
+  setBounds(q, rangeBounds());
+  const [status, sources, appliances, traffic, gnss, health, clients] = await Promise.all([
+    ask("/api/status", signal),
+    ask("/api/sources", signal),
+    ask("/api/appliances?" + q, signal, HISTORY_TIMEOUT),
+    ask("/api/traffic?" + q, signal, HISTORY_TIMEOUT),
+    ask("/api/gnss?" + q, signal, HISTORY_TIMEOUT),
+    ask("/api/health?" + q, signal, HISTORY_TIMEOUT),
+    ask("/api/clients?" + q, signal, HISTORY_TIMEOUT),
+  ]);
+  const bounds = { from: appliances.from, to: appliances.to };
+  const matched = appliances.appliances.map((a) => ({ a, source: sourceFor(sources, a.name) }));
+  const ids = matched.map((m) => m.source?.id).filter((id) => id != null);
+  const overlay = ids.length
+    ? await ask(`/api/overlay?table=source_stats&column=estimated_offset&from=${bounds.from}&to=${bounds.to}&points=${GRID}`,
+      signal, HISTORY_TIMEOUT).catch(() => null)
+    : null;
+
+  // ---- cards
+  const t = status.tracking;
+  const r = gnss.receivers[0];
+  const rates = traffic.received ?? [];
+  const rate = rates.findLast((v) => v != null);
+  const up = status.status?.state === "up";
+  const pi = card({
+    name: status.host ?? "this server", model: "chrony on this host", color: SERVER_COLORS[0],
+    tone: !up ? "down" : status.on_backups ? "stale" : "live", pill: !up ? "down" : status.on_backups ? "on backups" : "good",
+    rows: [
+      ["stratum", t?.stratum], ["time from", status.reference_name ?? "--"],
+      ["RMS offset", seconds(t?.values?.rms_offset)], ["frequency", t ? `${t.values.frequency.toFixed(3)} ppm` : "--"],
+      ["requests", perSecond(rate)], ["clients", whole(clients.latest?.clients)],
+      ["GNSS", r ? `${r.fix}, ${r.used}/${r.seen}` : "--"], ["signal", dbhz(r?.snr_used_mean)],
+      ["temperature", celsius(health.latest?.cpu_temperature)],
+    ],
+  });
+  const now = Date.now() / 1000;
+  const cards = matched.map(({ a, source }, n) => {
+    const stale = now - a.at > STALE;
+    const pill = a.error ? "unreachable" : stale ? "stale" : a.status ?? "?";
+    const tone = a.error || stale ? "down" : statusTone(a.status);
+    const offset = source?.report?.latest_measurement ?? source?.stats?.estimated_offset;
+    return card({
+      name: a.name, model: [a.model, a.version && `v${a.version}`].filter(Boolean).join(" · ") || "appliance",
+      color: SERVER_COLORS[(n + 1) % SERVER_COLORS.length], tone, pill,
+      rows: a.error ? [["error", a.error, "wrap"], ["last read", `${age(now - a.at)} ago`]] : [
+        ["stratum", a.stratum], ["offset here", source ? seconds(offset, true) : "not a source"],
+        ["clock jitter", seconds(a.clock_jitter)], ["PLL frequency", a.pll_frequency == null ? "--" : `${a.pll_frequency.toFixed(3)} ppm`],
+        ["requests", perSecond(a.rx_rate)], ["clients", whole(a.clients)],
+        ["GNSS", a.gnss_mode ? `${a.gnss_mode}, ${a.sats_used ?? "--"}/${a.sats_seen ?? "--"}` : "--"], ["signal", dbhz(a.snr_mean)],
+        ["temperature", celsius(a.temperature)], ["up", uptime(a.uptime)],
+      ],
+    });
+  });
+  $("server-cards").innerHTML = pi + cards.join("") + (matched.length ? "" :
+    `<p class="muted">No appliances: set CHRONYMOND_APPLIANCES in /etc/default/chronymond, such as ` +
+    `<code>ntp1=http://10.0.50.11,ntp2=http://10.0.50.12</code>, and restart chronymond.</p>`);
+
+  // ---- charts
+  for (const c of charts) c.destroy();
+  charts = [];
+  if (!haveUplot) return;
+  const x = grid(bounds);
+  const names = [status.host ?? "this server", ...matched.map(({ a }) => a.name)];
+  const line = (label, n, value) => ({ label, stroke: SERVER_COLORS[n % SERVER_COLORS.length], width: 2, value });
+  const piRates = onGrid(bounds, traffic.t, rates);
+  const piSats = r ? onGrid(bounds, gnss.t, r.series.used) : x.map(() => null);
+  const piSnr = r ? onGrid(bounds, gnss.t, r.series.snr) : x.map(() => null);
+  const piTemp = onGrid(bounds, health.t, health.cpu_temperature);
+  const each = (key) => matched.map(({ a }) => onGrid(bounds, a.series.t, a.series[key]));
+  const chart = (host, title, series, data, format, zero = true) =>
+    charts.push(rangeChart($(host), { title, series, data: [x, ...data], height: CHART_HEIGHT, bounds, format, zero }));
+  chart("served-chart", "NTP requests per second",
+    names.map((n, i) => line(n, i, (u, v) => perSecond(v))), [piRates, ...each("rx_rate")], perSecond);
+  if (overlay) {
+    const byId = new Map(overlay.lines.map((l) => [l.source_id, l.mean]));
+    const withSource = matched.map((m, i) => ({ ...m, i })).filter((m) => m.source && byId.has(m.source.id));
+    if (withSource.length) {
+      chart("offset-chart", `Offset from ${status.host ?? "this server"}, as chronyd measures it`,
+        withSource.map(({ a, i }) => line(a.name, i + 1, (u, v) => seconds(v, true))),
+        withSource.map(({ source }) => onGrid(bounds, overlay.at, byId.get(source.id))), (v) => seconds(v, true), false);
+    }
+  }
+  chart("sats-chart", "Satellites used", names.map((n, i) => line(n, i, (u, v) => whole(v))), [piSats, ...each("sats_used")], whole);
+  chart("snr-chart", "Mean signal, satellites used", names.map((n, i) => line(n, i, (u, v) => dbhz(v))),
+    [piSnr, ...each("snr_mean")], dbhz, false);
+  chart("temperature-chart", "Temperature", names.map((n, i) => line(n, i, (u, v) => celsius(v))),
+    [piTemp, ...each("temperature")], celsius, false);
+}
+
+rangeControl($("ranges"), soon);
+addEventListener("resize", soon);
+content({
+  floor: 60,
+  clear(why) {
+    for (const c of charts) c.destroy();
+    charts = [];
+    showHtml($("server-cards"), `<span class="muted">${esc(why)}</span>`);
+  },
+  load,
+});
+</script>

@@ -14,7 +14,7 @@ use chronymon_control::report::ReferenceId;
 /// Bumped when the tables change shape, or what a column holds.  The
 /// daemon refuses a database of a later version rather than write into
 /// what it does not understand.
-pub const VERSION: i64 = 14;
+pub const VERSION: i64 = 15;
 
 /// The first schema with chronyd's log files' tables.  A database of
 /// schema 1 gains them, empty, on open: no migration but `TABLES`.
@@ -267,6 +267,10 @@ pub const HEALTH: i64 = 12;
 /// [`CLIENTS_LOCAL`]; older ones are made with them.
 pub const SKY: i64 = 13;
 
+/// The first schema with `appliance`.  An older database gains it,
+/// empty, on open: no migration but `TABLES`.
+pub const APPLIANCES: i64 = 15;
+
 /// The first schema with `client_country`.  An older database gains it,
 /// empty, on open: no migration but `TABLES`.
 pub const COUNTRIES: i64 = 14;
@@ -283,7 +287,7 @@ pub(crate) const CLIENTS_LOCAL: &str = "
 /// measurements, a row every poll or every few, by `at`.  Not the
 /// journal, the pool's scores, the reports or `meta`: few rows, and
 /// what tells what happened.
-pub(crate) const PRUNED: [&str; 16] = [
+pub(crate) const PRUNED: [&str; 17] = [
     "tracking",
     "source_sample",
     "source_stats",
@@ -300,6 +304,7 @@ pub(crate) const PRUNED: [&str; 16] = [
     "server_stats",
     "host_health",
     "client_counts",
+    "appliance",
 ];
 
 /// The `meta` key of the IP-to-country database clients were last
@@ -801,6 +806,44 @@ pub(crate) const TABLES: &str = r"
         used          INTEGER NOT NULL
     ) STRICT;
     CREATE INDEX IF NOT EXISTS gnss_satellite_at ON gnss_satellite(at);
+
+    -- Other NTP servers on the network, appliances chronymond reads the
+    -- status of over HTTP (CenterClick's /json), a row a read: the name
+    -- they were given; what they said of themselves (model, software,
+    -- uptime in seconds); their NTP (status, stratum, leap, clock and
+    -- system jitter in seconds, PLL frequency in ppm, packets received
+    -- and sent a second, clients tracked); their GNSS (fix, satellites
+    -- seen and used, mean signal in dB-Hz); and their health
+    -- (temperature in degrees Celsius, DC power in volts, CPU used, a
+    -- share, memory used and its total in MiB).  `error` says why a read
+    -- failed, the rest NULL.
+    CREATE TABLE IF NOT EXISTS appliance (
+        at            INTEGER NOT NULL,
+        name          TEXT    NOT NULL,
+        error         TEXT,
+        model         TEXT,
+        version       TEXT,
+        uptime        INTEGER,
+        status        TEXT,
+        stratum       INTEGER,
+        leap          TEXT,
+        clock_jitter  REAL,
+        system_jitter REAL,
+        pll_frequency REAL,
+        rx_rate       REAL,
+        tx_rate       REAL,
+        clients       INTEGER,
+        gnss_mode     TEXT,
+        sats_seen     INTEGER,
+        sats_used     INTEGER,
+        snr_mean      REAL,
+        temperature   REAL,
+        power         REAL,
+        cpu           REAL,
+        memory_used   REAL,
+        memory_total  REAL
+    ) STRICT;
+    CREATE INDEX IF NOT EXISTS appliance_at ON appliance(at);
 
     -- chronyd's NTP clients from the internet by country, as of the
     -- last count, replaced each time: the country's ISO 3166-1 alpha-2
