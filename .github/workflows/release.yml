@@ -27,7 +27,11 @@ jobs:
     needs: deb
     # A pre-release, a tag with a hyphen (v1.2.0-beta.1), is on GitHub
     # only: apt-repo takes each repository's latest release, never one.
-    if: startsWith(github.ref, 'refs/tags/v') && !contains(github.ref_name, '-')
+    # And upstream's alone: a fork has no APT_REPO_TOKEN, nor its own
+    # apt-repo to rebuild.
+    if: >-
+      github.repository == 'charlieh0tel/chronymon' &&
+      startsWith(github.ref, 'refs/tags/v') && !contains(github.ref_name, '-')
     runs-on: ubuntu-22.04
     steps:
       # workflow_dispatch, not repository_dispatch: the token then needs

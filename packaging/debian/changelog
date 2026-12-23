@@ -1,3 +1,33 @@
+chronymon (1.6.0-1) unstable; urgency=medium
+
+  * Fournine's fork (westridaz/chronymon), rebranded.
+  * A GPS page: the signal path, from the sky through each source
+    chronyd reads to the clock and what it serves, with the reader's
+    own browser's round trip and clock; a globe of the satellites in
+    their orbits; the sky view by constellation, with a signal map of
+    where the antenna is blocked; a card per satellite, its history a
+    click away; the receiver's fix and signal.  /gps?kiosk for a
+    display.
+  * A Traffic page: requests received, served and dropped; chronyd's
+    clients, the busiest, the LAN's apart, and by country from an
+    IP-to-country database (CHRONYMOND_GEOIP).
+  * A Health page: the host's temperature, load, memory and network,
+    the NTP Pool score and its monitors (CHRONYMOND_POOL_ADDRESS),
+    availability at stratum 1, and the database.
+  * Prometheus metrics at /metrics, and /healthz.
+  * A public view for visitors from the internet, clients' addresses
+    masked (CHRONYMON_WEB_PUBLIC).
+  * An OLD pill beside the range control when the charts' last read is
+    over a minute old.
+  * Measurements older than CHRONYMOND_RETENTION_DAYS are pruned.
+  * Not "on backups" while the PPS is locked to the selected refclock
+    (upstream issue #77).
+  * /etc/default/chronymond and chronymon-web are no longer conffiles:
+    an upgrade neither asks about nor replaces them.
+  * Schema 14.
+
+ -- Fournine <westridaz@users.noreply.github.com>  Wed, 23 Dec 2026 16:40:00 +0100
+
 chronymon (1.5.1-1) unstable; urgency=medium
 
   * The Refclocks page opens quickly on a large database: it named its
