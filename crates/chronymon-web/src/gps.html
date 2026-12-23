@@ -168,14 +168,47 @@ let pathPicked = null;
 
 // A box: its id, title, headline, lines, tone (ok, warn, bad, off), and
 // detail rows [key, value] for when it is clicked.
-function box({ id, title, value, lines = [], tone = "ok", serving = false, detail = [], kind = "" }) {
+function box({ id, title, value, lines = [], tone = "ok", serving = false, detail = [], kind = "", spark = "" }) {
   pathBoxes[id] = { title, detail, tone };
   return `<button type="button" class="path-stage ${tone}${serving ? " serving" : ""}${kind ? ` ${kind}` : ""}` +
     `${pathPicked === id ? " picked" : ""}" id="path-${id}" data-box="${id}">` +
     (serving ? `<span class="path-serving">serving</span>` : "") +
     `<span class="path-title">${esc(title)}<i class="path-dot"></i></span>` +
     `<span class="path-value">${esc(value)}</span>` +
-    lines.map((l) => `<span class="path-line">${esc(l)}</span>`).join("") + `</button>`;
+    lines.map((l) => `<span class="path-line">${esc(l)}</span>`).join("") + spark + `</button>`;
+}
+
+// The sparkline points per receiver: an hour, a minute each.
+const SPARK_POINTS = 60;
+
+// A source's offset over the last hour as a sparkline, around zero,
+// its scale its own; none with fewer than two readings.
+function sparkline(values, color) {
+  const points = (values ?? []).map((v, i) => [i, v]).filter(([, v]) => v != null);
+  if (points.length < 2) return "";
+  const most = Math.max(...points.map(([, v]) => Math.abs(v))) || 1;
+  const [w, h] = [100, 20];
+  const x = (i) => ((i / (SPARK_POINTS - 1)) * w).toFixed(1);
+  const y = (v) => (h / 2 - (v / most) * (h / 2 - 1.5)).toFixed(1);
+  return `<svg class="path-spark" viewBox="0 0 ${w} ${h}" preserveAspectRatio="none" style="--c:${color}" ` +
+    `aria-label="offset over the last hour, ±${esc(seconds(most))}"><title>offset, last hour: ±${esc(seconds(most))} full scale</title>` +
+    `<line x1="0" y1="${h / 2}" x2="${w}" y2="${h / 2}"/>` +
+    `<polyline points="${points.map(([i, v]) => `${x(i)},${y(v)}`).join(" ")}"/></svg>`;
+}
+
+// Whether an address is on the LAN rather than the internet, as the
+// daemon classes clients: RFC 1918, shared, link-local, loopback,
+// unique-local IPv6.  A name, which chronyd shows when it has one, is
+// taken for the internet.
+function isLanAddress(address) {
+  const v4 = /^(\d+)\.(\d+)\.\d+\.\d+$/.exec(address ?? "");
+  if (v4) {
+    const [a, b] = [Number(v4[1]), Number(v4[2])];
+    return a === 10 || a === 127 || (a === 172 && b >= 16 && b < 32) || (a === 192 && b === 168) ||
+      (a === 169 && b === 254) || (a === 100 && b >= 64 && b < 128);
+  }
+  const v6 = (address ?? "").toLowerCase();
+  return v6.includes(":") && (v6 === "::1" || /^f[cd]/.test(v6) || /^fe[89ab]/.test(v6));
 }
 
 const reach = (r) => (r == null ? "--" : Number(r).toString(8));
@@ -198,12 +231,15 @@ async function signalPath(signal, gnss) {
   const status = await ask("/api/status", signal);
   browserTrip = performance.now() - asked;
   browserOffset = status.now == null ? null : askedAt + browserTrip / 2 - status.now * 1000;
-  const [sources, traffic, health, clients] = await Promise.all([
+  const [sources, traffic, health, clients, overlay] = await Promise.all([
     ask("/api/sources", signal),
     ask(`/api/traffic?from=${since}`, signal, HISTORY_TIMEOUT),
     ask(`/api/health?from=${since}`, signal, HISTORY_TIMEOUT),
     ask(`/api/clients?from=${since}`, signal, HISTORY_TIMEOUT),
+    ask(`/api/overlay?table=source_stats&column=estimated_offset&from=${since}&points=${SPARK_POINTS}`, signal, HISTORY_TIMEOUT)
+      .catch(() => null),
   ]);
+  const sparks = new Map((overlay?.lines ?? []).map((l) => [l.source_id, l.mean]));
   pathBoxes = {};
   const r = gnss?.receivers?.[0];
   const live = sources.filter((s) => !s.removed);
@@ -230,8 +266,12 @@ async function signalPath(signal, gnss) {
       ...r.constellations.map((c) => [c.name, `${c.used} used of ${c.seen}, ${dbhz(c.snr_used_mean)}`])] : [],
   });
   const reachable = servers.filter(reaches).length;
+  // Where the servers are, by their addresses: the LAN, the internet,
+  // or both.
+  const onLan = servers.filter((s) => isLanAddress(s.address)).length;
+  const where = !servers.length ? "Network" : onLan === servers.length ? "LAN" : onLan ? "LAN & internet" : "Internet";
   const net = box({
-    id: "net", title: "Internet", value: `${reachable}/${servers.length}`, lines: ["NTP servers reached"],
+    id: "net", title: where, value: `${reachable}/${servers.length}`, lines: ["NTP servers reached"],
     tone: !servers.length ? "off" : reachable ? "ok" : "bad",
     detail: servers.map((s) => [s.name, `${sourceState(s)}, reach ${reach(s.report?.reachability)}`]),
   });
@@ -239,9 +279,13 @@ async function signalPath(signal, gnss) {
   // ---- receivers: each source chronyd reads
   const sourceBox = (s, kind) => {
     const tone = isSelected(s) || s.selection_state === "+" ? "ok" : reaches(s) ? "standby" : "bad";
+    // No samples: an offset of 0 would read as perfect.
+    const silent = !(s.stats?.samples > 0);
+    const color = kind === "net" ? LINK_COLORS.net : EDGE_REFCLOCK.test(s.name) ? LINK_COLORS.edge : LINK_COLORS.gps;
     return box({
-      id: `src-${s.id}`, title: s.name, value: seconds(s.stats?.estimated_offset, true),
-      lines: [`${sourceState(s)} · reach ${reach(s.report?.reachability)}`],
+      id: `src-${s.id}`, title: s.name, value: silent ? "no samples" : seconds(s.stats?.estimated_offset, true),
+      lines: [silent && !reaches(s) ? "never answered · reach 0" : `${sourceState(s)} · reach ${reach(s.report?.reachability)}`],
+      spark: silent ? "" : sparkline(sparks.get(s.id), color),
       tone: tone === "standby" ? "ok" : tone, serving: isSelected(s), kind: tone === "standby" ? "standby" : "",
       detail: [["kind", s.mode === "refclock" ? "refclock" : `NTP ${s.mode}`], ["state", sourceState(s)],
         ["reach", reach(s.report?.reachability)], ["poll", s.report?.poll != null ? `${2 ** s.report.poll} s` : "--"],
