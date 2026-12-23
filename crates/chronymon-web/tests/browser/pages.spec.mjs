@@ -1634,7 +1634,8 @@ test("GPS: the signal path, from the sky to the clients, a box clicked for its d
   await expect(path.locator("#path-browser")).toContainText(/clock (in step|\d)/);
   // An hour's offset for each source that has one; the servers named by where they are.
   expect(await path.locator(".path-spark polyline").count()).toBeGreaterThanOrEqual(1);
-  await expect(path.locator("#path-net .path-title")).toContainText("Internet");
+  await expect(path.locator("#path-net .path-title")).toContainText("NTP network");
+  await expect(path.locator("#path-net")).toContainText("servers on the internet");
   // A link each way per receiver (two refclocks, the servers' box), and one per output.
   expect(await path.locator(".path-link").count()).toBe(2 * 3 + 4);
   await expect(path.locator(".path-link.is-serving").first()).toBeAttached();

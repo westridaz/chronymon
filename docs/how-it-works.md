@@ -148,8 +148,9 @@ nothing is counted.
 The GPS page shows gpsd's receiver (`CHRONYMOND_GPSD`):
 
 - **The signal path**, at the top, after the NTP1 dashboard's: the
-  signals (the GPS sky; the NTP servers, named by where their
-  addresses are: the LAN, the internet or both), the receivers (each
+  signals (the GPS sky, saying why where it is not all well, as a weak
+  signal; the NTP network, saying where its servers' addresses are:
+  the LAN, the internet or both), the receivers (each
   refclock chronyd reads, with its offset over the last hour, and its
   NTP servers in one box, a row each; the selected one marked serving;
   one with no samples says it has none, not an offset of 0), the clock (chronyd, a

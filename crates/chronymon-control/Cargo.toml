@@ -9,7 +9,7 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
-chronymon = { version = "1.6.4", path = "../chronymon" }
+chronymon = { version = "1.6.5", path = "../chronymon" }
 jiff = "1"
 thiserror = "2.0.21"
 

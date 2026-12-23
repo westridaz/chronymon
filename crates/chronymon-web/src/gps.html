@@ -154,6 +154,9 @@ const EDGE_JITTER = 100e-6;
 const isEdge = (s) =>
   s.mode === "refclock" &&
   (EDGE_NAME.test(s.name) || (s.stats?.samples > 0 && s.stats.standard_deviation < EDGE_JITTER));
+// The mean signal of the satellites used below which the sky's box says
+// the signal is weak, dB-Hz: under it a receiver loses satellites.
+const SNR_HEALTHY = 25;
 // The fewest satellites a navigating fix wants.
 const FEWEST_SATELLITES = 4;
 // A pool score below this takes the server out of the pool's rotation.
@@ -267,10 +270,13 @@ async function signalPath(signal, gnss) {
 
   // ---- signals
   const used = r?.used ?? 0;
-  const gpsTone = !r ? "off" : used < 1 ? "bad" : used < FEWEST_SATELLITES || (r.snr_used_mean ?? 0) < 25 ? "warn" : "ok";
+  // Why the sky is not all well, said in its box.
+  const gpsWhy = !r ? "" : used < 1 ? "no satellites used" : used < FEWEST_SATELLITES ? "few satellites"
+    : (r.snr_used_mean ?? 0) < SNR_HEALTHY ? "weak signal" : "";
+  const gpsTone = !r ? "off" : used < 1 ? "bad" : gpsWhy ? "warn" : "ok";
   const gps = box({
     id: "gps", title: "GPS", value: r ? `${used}/${r.seen}` : "--",
-    lines: r ? [`${r.fix} · ${dbhz(r.snr_used_mean)}`] : ["no receiver"], tone: gpsTone,
+    lines: r ? [`${r.fix} · ${dbhz(r.snr_used_mean)}`, ...(gpsWhy ? [gpsWhy] : [])] : ["no receiver"], tone: gpsTone,
     detail: r ? [["receiver", r.device], ["fix", r.fix], ["satellites used / seen", `${used} / ${r.seen}`],
       ["mean signal, used", dbhz(r.snr_used_mean)], ["PDOP / TDOP", `${r.pdop?.toFixed(1) ?? "--"} / ${r.tdop?.toFixed(1) ?? "--"}`],
       ...r.constellations.map((c) => [c.name, `${c.used} used of ${c.seen}, ${dbhz(c.snr_used_mean)}`])] : [],
@@ -279,9 +285,9 @@ async function signalPath(signal, gnss) {
   // Where the servers are, by their addresses: the LAN, the internet,
   // or both.
   const onLan = servers.filter((s) => isLanAddress(s.address)).length;
-  const where = !servers.length ? "Network" : onLan === servers.length ? "LAN" : onLan ? "LAN & internet" : "Internet";
+  const where = onLan === servers.length ? "on the LAN" : onLan ? "on the LAN and internet" : "on the internet";
   const net = box({
-    id: "net", title: where, value: `${reachable}/${servers.length}`, lines: ["NTP servers reached"],
+    id: "net", title: "NTP network", value: `${reachable}/${servers.length}`, lines: [`servers ${where}`],
     tone: !servers.length ? "off" : reachable ? "ok" : "bad",
     detail: servers.map((s) => [s.name, `${sourceState(s)}, reach ${reach(s.report?.reachability)}`]),
   });
