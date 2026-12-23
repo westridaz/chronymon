@@ -10,9 +10,9 @@ repository.workspace = true
 
 [dependencies]
 anyhow = "1.0.104"
-chronymon = { version = "1.8.1", path = "../chronymon" }
-chronymon-control = { version = "1.8.1", path = "../chronymon-control" }
-chronymon-log = { version = "1.8.1", path = "../chronymon-log" }
+chronymon = { version = "1.8.2", path = "../chronymon" }
+chronymon-control = { version = "1.8.2", path = "../chronymon-control" }
+chronymon-log = { version = "1.8.2", path = "../chronymon-log" }
 clap = { version = "4.6.7", features = ["derive", "env"] }
 flate2 = "1.1.10"
 glob = "0.3.4"

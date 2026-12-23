@@ -1914,11 +1914,24 @@ test("Appliance: chronyd's pages leave its nav, wherever they are reached from",
   }
 });
 
-test("Appliance: GPS from its sky, with no chrony signal path", async ({ page }) => {
+test("Appliance: GPS from its sky, and its signal path from its peer table", async ({ page }) => {
   await page.goto(`${APPLIANCE_HOST}/gps`);
   await expect(page.locator(".sat-card").first()).toBeVisible();
-  await expect(page.locator("#path-panel")).toBeHidden();
   await expect(page.locator("body")).toContainText("GLONASS");
+  const path = page.locator("#signal-path");
+  await expect(page.locator("#path-panel")).toBeVisible();
+  // Its refclocks, its local clock and pools left out, and its servers.
+  await expect(path.locator("#path-src-0")).toContainText("PPS(3)");
+  await expect(path.locator("#path-src-1")).toContainText("PPS(0)");
+  await expect(path.locator("#path-src-2")).toContainText("GPSD(0)");
+  await expect(path.locator("#path-src-1 .path-serving")).toBeVisible();
+  await expect(path.locator("#path-src-2 .path-serving")).toBeVisible();
+  await expect(path.locator("#path-servers .path-row")).toHaveCount(5);
+  await expect(path).not.toContainText("ntppool.time.nl");
+  await expect(path.locator("#path-clock")).toContainText("ntp1");
+  await expect(path.locator("#path-ptp")).toContainText("MASTER");
+  await expect(path.locator("#path-pool")).toHaveCount(0);
+  await expect(page.locator("#path-summary")).toContainText("Serving GPS");
 });
 
 test("Appliance: Traffic counts its packets and names its client list", async ({ page }) => {

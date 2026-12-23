@@ -206,9 +206,13 @@ rates and its satellites, the Timing card and charts only on a model
 that reports them (the NTP250 does not).  Sources is its peer table,
 and charts of the PPS inputs' offsets, the network servers' offsets
 and jitter, and GPSD's offset, each source a color in the table's
-order, at most 8 a chart.  GPS is the receiver page as for gpsd, with
-no signal path, which is chronyd's; Health charts the appliance's
-temperatures, CPU and memory.
+order, at most 8 a chart.  GPS is the receiver page as for gpsd, its
+signal path drawn from the peer table as chronyd's is from its
+sources: ntpd's system peer (`*`) and PPS peer (`o`) serve, its local
+clock and its pools are left out, its servers are one box, and its
+outputs are its NTP requests, its clients, its PTP port state in place
+of the NTP Pool's score, and the reader's browser.  Health charts the
+appliance's temperatures, CPU and memory.
 
 In Docker, `docker/compose.yml` runs one container an appliance from
 the published image, `ghcr.io/westridaz/chronymon`: its entrypoint

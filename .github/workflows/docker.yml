@@ -31,8 +31,9 @@ jobs:
           TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           image="ghcr.io/${REPOSITORY,,}"
+          platforms="linux/amd64,linux/arm64"
           docker buildx create --use --name chronymon
-          args=(--platform linux/amd64,linux/arm64 -f docker/Dockerfile .)
+          args=(--platform "${platforms}" -f docker/Dockerfile .)
           if [[ "${REF}" == refs/tags/v* ]]; then
             echo "${TOKEN}" | docker login ghcr.io -u "${ACTOR}" --password-stdin
             version="${REF_NAME#v}"

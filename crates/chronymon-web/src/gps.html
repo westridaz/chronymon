@@ -242,23 +242,23 @@ async function signalPath(signal, gnss) {
   const since = Math.floor(Date.now() / 1000 - CLIENTS_SPAN);
   const asked = performance.now();
   const askedAt = Date.now();
-  const status = await ask("/api/status", signal);
-  // A watched appliance's path is its own, not chronyd's: none drawn.
-  if (status.watched) {
-    $("path-panel").hidden = true;
-    return;
-  }
+  let status = await ask("/api/status", signal);
   browserTrip = performance.now() - asked;
   browserOffset = status.now == null ? null : askedAt + browserTrip / 2 - status.now * 1000;
-  const [sources, traffic, health, clients, overlay] = await Promise.all([
-    ask("/api/sources", signal),
+  const watched = status.watched ?? null;
+  const [listed, traffic, health, clients, overlay] = await Promise.all([
+    watched ? ask(`/api/appliance_sources?from=${since}`, signal, HISTORY_TIMEOUT) : ask("/api/sources", signal),
     ask(`/api/traffic?from=${since}`, signal, HISTORY_TIMEOUT),
-    ask(`/api/health?from=${since}`, signal, HISTORY_TIMEOUT),
+    watched ? { pool: {} } : ask(`/api/health?from=${since}`, signal, HISTORY_TIMEOUT),
     ask(`/api/clients?from=${since}`, signal, HISTORY_TIMEOUT),
-    ask(`/api/overlay?table=source_stats&column=estimated_offset&from=${since}&points=${SPARK_POINTS}`, signal, HISTORY_TIMEOUT)
-      .catch(() => null),
+    watched
+      ? null
+      : ask(`/api/overlay?table=source_stats&column=estimated_offset&from=${since}&points=${SPARK_POINTS}`, signal, HISTORY_TIMEOUT)
+        .catch(() => null),
   ]);
-  const sparks = new Map((overlay?.lines ?? []).map((l) => [l.source_id, l.mean]));
+  let sources = listed;
+  let sparks = new Map((overlay?.lines ?? []).map((l) => [l.source_id, l.mean]));
+  if (watched) ({ status, sources, sparks } = asChrony(status, listed));
   pathBoxes = {};
   const r = gnss?.receivers?.[0];
   const live = sources.filter((s) => !s.removed);
@@ -271,7 +271,8 @@ async function signalPath(signal, gnss) {
   const hiddenServers = servers.length - shownServers.length;
   const up = status.status?.state === "up";
   const t = status.tracking;
-  const synced = up && t && t.stratum > 0 && t.stratum < 16 && t.leap !== "unsynchronised";
+  // ntpd says "alarm" where chronyd says unsynchronized.
+  const synced = up && t && t.stratum > 0 && t.stratum < 16 && t.leap !== "unsynchronised" && t.leap !== "alarm";
   const edgeServing = refclocks.some((s) => isSelected(s) && isEdge(s));
 
   // ---- signals
@@ -344,13 +345,19 @@ async function signalPath(signal, gnss) {
     `id="path-clock" data-box="clock">` +
     `<svg class="path-ring" viewBox="0 0 40 40"><circle cx="20" cy="20" r="17"/><circle class="tick" cx="20" cy="20" r="17"/>` +
     `<text x="20" y="24.5" text-anchor="middle" id="path-second">--</text></svg>` +
-    `<span class="path-clock-name">This server</span>` +
+    `<span class="path-clock-name">${esc(watched ?? "This server")}</span>` +
     `<span class="path-value">±${seconds(t?.values?.rms_offset)}</span>` +
-    `<span class="path-line">${synced ? `stratum ${t.stratum} · ${esc(status.reference_name ?? "?")}` : up ? "not synchronized" : "chronyd down"}</span>` +
+    `<span class="path-line">${synced ? `stratum ${t.stratum} · ${esc(status.reference_name ?? "?")}` : up ? "not synchronized" : watched ? "unreachable" : "chronyd down"}</span>` +
     `<i class="path-dot"></i></button>`;
+  const a = status.appliance;
   pathBoxes.clock = {
-    title: "This server", tone: chronyTone,
-    detail: t ? [["stratum", t.stratum], ["time from", status.reference_name ?? "--"], ["last offset", seconds(t.values?.last_offset, true)],
+    title: watched ?? "This server", tone: chronyTone,
+    detail: watched && a ? [["stratum", a.stratum ?? "--"], ["time from", status.reference_name ?? "--"],
+      ["clock jitter", seconds(a.clock_jitter)], ["system jitter", seconds(a.system_jitter)],
+      ["PLL frequency", a.pll_frequency == null ? "--" : `${a.pll_frequency.toFixed(3)} ppm`],
+      ...(a.discipline == null ? [] : [["XO discipline", `${a.discipline.toFixed(1)} %`]]),
+      ...(a.pps_gps_stddev == null ? [] : [["PPS-GPS σ", seconds(a.pps_gps_stddev)]]), ["leap", a.leap ?? "--"]]
+    : t ? [["stratum", t.stratum], ["time from", status.reference_name ?? "--"], ["last offset", seconds(t.values?.last_offset, true)],
       ["RMS offset", seconds(t.values?.rms_offset)], ["frequency", `${t.values?.frequency?.toFixed(3)} ppm`],
       ["residual frequency", `${t.values?.residual_frequency?.toFixed(3)} ppm`], ["skew", `${t.values?.skew?.toFixed(3)} ppm`],
       ["root delay", seconds(t.values?.root_delay)], ["root dispersion", seconds(t.values?.root_dispersion)],
@@ -367,11 +374,16 @@ async function signalPath(signal, gnss) {
   const outputs = [
     { id: "ntp", title: "NTP server", value: rate == null ? "--" : `${rate.toFixed(1)}`, lines: ["requests / s" + (rateAge > CLIENTS_FRESH ? `, ${age(rateAge)} ago` : "")],
       on: rate != null && rate > 0,
-      detail: [["requests / s", rate == null ? "--" : rate.toFixed(1)], ["received, since chronyd started", whole(traffic.latest?.received)],
+      detail: [["requests / s", rate == null ? "--" : rate.toFixed(1)], [`received, since ${watched ? "counted" : "chronyd started"}`, whole(traffic.latest?.received)],
         ["sent", whole(traffic.latest?.sent)], ["dropped", whole(traffic.latest?.dropped)], ["interleaved", whole(traffic.latest?.interleaved)]] },
-    { id: "pool", title: "NTP Pool", value: pool == null ? "--" : pool.toFixed(1), lines: [pool == null ? "no score" : pool >= POOL_IN ? "score · in the pool" : "score · out of the pool"],
-      on: pool != null && pool >= POOL_IN, tone: pool == null ? "off" : pool >= POOL_IN ? "ok" : "warn",
-      detail: [["score", pool == null ? "--" : pool.toFixed(2)], ["in rotation from", `${POOL_IN}`]] },
+    // An appliance's pool score is not read; its PTP is.
+    watched
+      ? { id: "ptp", title: "PTP", value: a?.ptp_state ?? "--", lines: [a?.ptp_state ? "port state" : "not reported"],
+        on: a?.ptp_state === "MASTER", tone: a?.ptp_state ? (a.ptp_state === "MASTER" ? "ok" : "warn") : "off",
+        detail: [["port state", a?.ptp_state ?? "--"]] }
+      : { id: "pool", title: "NTP Pool", value: pool == null ? "--" : pool.toFixed(1), lines: [pool == null ? "no score" : pool >= POOL_IN ? "score · in the pool" : "score · out of the pool"],
+        on: pool != null && pool >= POOL_IN, tone: pool == null ? "off" : pool >= POOL_IN ? "ok" : "warn",
+        detail: [["score", pool == null ? "--" : pool.toFixed(2)], ["in rotation from", `${POOL_IN}`]] },
     { id: "clients", title: "Clients", value: latest ? whole(latest.active) : "--",
       lines: [clients.countries?.length ? `active · ${clients.countries.length} countries` : "active"], on: !!latest?.active,
       detail: latest ? [["clients", whole(latest.clients)], ["active", whole(latest.active)], ["IPv4 / IPv6", `${whole(latest.ipv4)} / ${whole(latest.ipv6)}`],
@@ -431,6 +443,40 @@ async function signalPath(signal, gnss) {
   ];
   drawLinks();
   showDetail();
+}
+
+// A watched appliance's peer table, as the path reads chronyd's sources:
+// each source in chronyd's shape, the appliance's clock as tracking, and
+// each source's offset over the last hour.  ntpd's system peer (`*`)
+// and PPS peer (`o`) serve; its local clock, a fallback, and the pools,
+// which only find servers, are left out.
+function asChrony(status, listed) {
+  const a = status.appliance ?? {};
+  const kept = (listed.latest ?? []).filter((s) => s.kind !== "p" && s.refid !== ".LOCL.");
+  const sources = kept.map((s, id) => ({
+    id,
+    name: s.remote,
+    address: s.remote,
+    mode: s.kind === "l" ? "refclock" : "server",
+    removed: false,
+    state: s.tally === "*" || s.tally === "o" ? "selected" : s.reach ? (s.tally === "x" ? "falseticker" : "unselected") : "unreachable",
+    selection_state: s.tally === "+" ? "+" : "",
+    report: { reachability: s.reach, poll: s.poll ? Math.log2(s.poll) : null, stratum: s.stratum, latest_measurement: s.offset },
+    stats: { samples: s.reach ? 1 : 0, estimated_offset: s.offset, standard_deviation: s.jitter },
+  }));
+  const lines = new Map((listed.lines ?? []).map((l) => [l.remote, l.offset.slice(-SPARK_POINTS)]));
+  const sparks = new Map(kept.map((s, id) => [id, lines.get(s.remote)]));
+  const peer = (listed.latest ?? []).find((s) => s.tally === "*");
+  return {
+    sources,
+    sparks,
+    status: {
+      ...status,
+      reference_name: peer?.refid?.replaceAll(".", "") ?? null,
+      on_backups: false,
+      tracking: a.stratum == null ? null : { stratum: a.stratum, leap: a.leap, values: { rms_offset: a.clock_jitter } },
+    },
+  };
 }
 
 // A browser clock further off than this, ms, is worth a look.

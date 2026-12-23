@@ -1,3 +1,13 @@
+chronymon (1.8.2-1) unstable; urgency=medium
+
+  * A watched appliance's GPS page has its signal path, drawn from its
+    peer table: its PPS inputs, holdover and GPSD, its network servers,
+    its clock, and its NTP requests, clients, PTP state and the
+    reader's browser.
+  * The image workflow passes actionlint's shellcheck.
+
+ -- Fournine <westridaz@users.noreply.github.com>  Wed, 23 Dec 2026 22:00:00 +0100
+
 chronymon (1.8.1-1) unstable; urgency=medium
 
   * A Sources page for a watched appliance: its ntpd's peer table, read
