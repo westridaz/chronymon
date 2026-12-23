@@ -1,3 +1,12 @@
+chronymon (1.6.4-1) unstable; urgency=medium
+
+  * The signal path takes gpsd's PPS refclocks, PSM and PST, and any
+    refclock with a pulse's jitter, for the second's edge, not the time
+    of day; and shows each source's last sample, as chronyc sources
+    does, rather than its estimate, which settles at 0 for a locked PPS.
+
+ -- Fournine <westridaz@users.noreply.github.com>  Wed, 23 Dec 2026 18:35:00 +0100
+
 chronymon (1.6.3-1) unstable; urgency=medium
 
   * The signal path shows the NTP servers in one box, a row each with

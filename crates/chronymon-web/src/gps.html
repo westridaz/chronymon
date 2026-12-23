@@ -145,9 +145,15 @@ function receiver(r, n) {
 // time takes now; standing by, measured but not used; or down.  A box
 // clicked shows its detail.
 
-// A refclock giving the second's edge rather than the time of day, by
-// its name: PPS, or chrony's PPS locked to NMEA ("PSM").
-const EDGE_REFCLOCK = /^(PPS|PSM)|pps/i;
+// A refclock giving the second's edge rather than the time of day: by
+// its name (PPS, and gpsd's PPS over shared memory or its socket, PSM
+// and PST, as gpsd's guide names them), or else by its jitter, a pulse's
+// in microseconds where serial time's is in milliseconds.
+const EDGE_NAME = /^(PPS|PS[MT])\d*$|pps/i;
+const EDGE_JITTER = 100e-6;
+const isEdge = (s) =>
+  s.mode === "refclock" &&
+  (EDGE_NAME.test(s.name) || (s.stats?.samples > 0 && s.stats.standard_deviation < EDGE_JITTER));
 // The fewest satellites a navigating fix wants.
 const FEWEST_SATELLITES = 4;
 // A pool score below this takes the server out of the pool's rotation.
@@ -214,6 +220,10 @@ function isLanAddress(address) {
 const reach = (r) => (r == null ? "--" : Number(r).toString(8));
 const sourceState = (s) =>
   s.state === "selected" ? "selected" : s.selection_state === "+" ? "combined" : s.state.replaceAll("_", " ");
+// A source's last sample, as `chronyc sources` shows it, the offset
+// estimated from its samples where chronyd gives none: for a locked PPS
+// the estimate settles at about 0.
+const lastSample = (s) => s.report?.latest_measurement ?? s.stats?.estimated_offset;
 const reaches = (s) => (s.report?.reachability ?? 0) > 0;
 const isSelected = (s) => s.state === "selected";
 
@@ -253,7 +263,7 @@ async function signalPath(signal, gnss) {
   const up = status.status?.state === "up";
   const t = status.tracking;
   const synced = up && t && t.stratum > 0 && t.stratum < 16 && t.leap !== "unsynchronised";
-  const edgeServing = refclocks.some((s) => isSelected(s) && EDGE_REFCLOCK.test(s.name));
+  const edgeServing = refclocks.some((s) => isSelected(s) && isEdge(s));
 
   // ---- signals
   const used = r?.used ?? 0;
@@ -281,15 +291,16 @@ async function signalPath(signal, gnss) {
     const tone = isSelected(s) || s.selection_state === "+" ? "ok" : reaches(s) ? "standby" : "bad";
     // No samples: an offset of 0 would read as perfect.
     const silent = !(s.stats?.samples > 0);
-    const color = kind === "net" ? LINK_COLORS.net : EDGE_REFCLOCK.test(s.name) ? LINK_COLORS.edge : LINK_COLORS.gps;
+    const color = kind === "net" ? LINK_COLORS.net : isEdge(s) ? LINK_COLORS.edge : LINK_COLORS.gps;
     return box({
-      id: `src-${s.id}`, title: s.name, value: silent ? "no samples" : seconds(s.stats?.estimated_offset, true),
+      id: `src-${s.id}`, title: s.name, value: silent ? "no samples" : seconds(lastSample(s), true),
       lines: [silent && !reaches(s) ? "never answered · reach 0" : `${sourceState(s)} · reach ${reach(s.report?.reachability)}`],
       spark: silent ? "" : sparkline(sparks.get(s.id), color),
       tone: tone === "standby" ? "ok" : tone, serving: isSelected(s), kind: tone === "standby" ? "standby" : "",
       detail: [["kind", s.mode === "refclock" ? "refclock" : `NTP ${s.mode}`], ["state", sourceState(s)],
         ["reach", reach(s.report?.reachability)], ["poll", s.report?.poll != null ? `${2 ** s.report.poll} s` : "--"],
-        ["stratum", s.report?.stratum ?? "--"], ["offset", seconds(s.stats?.estimated_offset, true)],
+        ["stratum", s.report?.stratum ?? "--"], ["last sample", seconds(lastSample(s), true)],
+        ["estimated offset", seconds(s.stats?.estimated_offset, true)],
         ["jitter", seconds(s.stats?.standard_deviation)], ["samples", s.stats?.samples ?? "--"]],
     });
   };
@@ -298,7 +309,7 @@ async function signalPath(signal, gnss) {
     const silent = !(s.stats?.samples > 0);
     const state = !reaches(s) ? "down" : isSelected(s) ? "serving" : "standby";
     return `<span class="path-row ${state}"><i></i><span class="n">${esc(s.name)}</span>` +
-      `<span class="o">${esc(silent ? "no samples" : seconds(s.stats?.estimated_offset, true))}</span></span>`;
+      `<span class="o">${esc(silent ? "no samples" : seconds(lastSample(s), true))}</span></span>`;
   };
   const serversServing = servers.some(isSelected);
   const serversBox = servers.length
@@ -390,7 +401,7 @@ async function signalPath(signal, gnss) {
   const linkState = (s) => {
     if (!reaches(s)) return "down";
     // The time of day numbers the seconds the pulses mark: it serves while they do.
-    if (isSelected(s) || (edgeServing && !EDGE_REFCLOCK.test(s.name) && s.mode === "refclock")) return "serving";
+    if (isSelected(s) || (edgeServing && !isEdge(s))) return "serving";
     return "standby";
   };
   pathLinks = [
@@ -399,7 +410,7 @@ async function signalPath(signal, gnss) {
         const st = !servers.some(reaches) ? "down" : serversServing ? "serving" : "standby";
         return [{ from, to: "servers", kind: "net", state: st }, { from: "servers", to: "clock", kind: "net", state: st }];
       }
-      const kind = EDGE_REFCLOCK.test(s.name) ? "edge" : "gps";
+      const kind = isEdge(s) ? "edge" : "gps";
       const st = gpsTone === "bad" || gpsTone === "off" ? "down" : linkState(s);
       return [{ from, to: `src-${s.id}`, kind, state: st }, { from: `src-${s.id}`, to: "clock", kind, state: st }];
     }).flat(),
